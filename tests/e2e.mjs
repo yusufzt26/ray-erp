@@ -804,6 +804,16 @@ await p.goto(U + "/#/bank"); await p.waitForSelector("h1"); ok(!(await p.isVisib
 await p.goto(U + "/#/payments/new"); await p.waitForSelector("h1"); ok(!(await p.isVisible("text=Not allowed")), "accounts user can record a payment");
 await p.goto(U + "/#/d/quotation"); await p.waitForSelector("h1"); ok(!(await p.isVisible("text=New Quotation")), "accounts user sees quotations read-only");
 await p.goto(U + "/#/users"); await p.waitForSelector("text=Not allowed"); ok(true, "accounts user blocked from users");
+// day / night mode: the choice is saved for this user and comes back after a reload
+await p.goto(U + "/#/"); await p.waitForSelector("#theme-btn");
+ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light", "starts in day mode");
+await p.click("#theme-btn"); await p.waitForTimeout(400);
+ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", "button switches to night mode");
+ok((await p.evaluate(async () => (await (await fetch("/api/me")).json()).user.theme)) === "dark", "night mode saved for the user");
+await p.evaluate(() => localStorage.clear()); await p.reload(); await p.waitForSelector("#theme-btn"); await p.waitForTimeout(400);
+ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", "night mode remembered on another device");
+await p.click("#theme-btn"); await p.waitForTimeout(400);
+ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light", "back to day mode");
 ok(errors.length === 0, "no page errors " + errors.join(" | "));
 await b.close();
 console.log(failed ? `${failed} FAILED` : "ALL PASSED");

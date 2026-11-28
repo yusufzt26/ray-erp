@@ -105,6 +105,13 @@ route("GET", "/api/me", async (c) => {
   return json({ user, perms: c.perms, settings, defaultPw, categories });
 });
 
+route("PUT", "/api/me/theme", async (c) => {
+  if (!c.user) fail(401, "Please log in.");
+  const theme = c.body.theme === "dark" ? "dark" : "light";
+  await q("UPDATE users SET theme = $1 WHERE id = $2", [theme, c.user!.id]);
+  return json({ ok: true, theme });
+});
+
 route("POST", "/api/password", async (c) => {
   if (!c.user) fail(401, "Please log in.");
   if (!(await bcrypt.compare(String(c.body.current || ""), c.user!.password_hash))) fail(400, "Current password is wrong.");
