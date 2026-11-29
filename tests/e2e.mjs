@@ -65,8 +65,8 @@ await p.setInputFiles("#file", sample("sample_customer_po.pdf"));
 await p.waitForSelector("text=Read from PDF", { timeout: 20000 });
 ok(await p.inputValue("[name=doc_no]") === "SAC/PO/2526/0457", "PO number read");
 ok(await p.inputValue("[name=doc_date]") === "2026-11-05", "PO date read");
-ok((await p.$$("#lines tr")).length === 3, "3 lines read");
-ok(await p.inputValue("#lines tr:first-child [name=product_id]") === "1", "line 1 matched to FG-00001");
+ok((await p.$$("#lines tr.line")).length === 3, "3 lines read");
+ok(await p.inputValue("#lines tr.line:first-child [name=product_id]") === "1", "line 1 matched to FG-00001");
 await p.screenshot({ path: join(SHOTS, "po_review.png"), fullPage: true });
 await p.click("button.primary:has-text('Save')");
 await p.waitForSelector("text=CPO-00001 saved", { timeout: 15000 });
@@ -84,9 +84,9 @@ for (const [f, label] of [["sample_customer_po.xlsx", "Read from Excel"], ["samp
   ok(await p.inputValue("[name=doc_no]") === (xl ? "SAC/PO/2526/0458" : "SAC/PO/2526/0457"), `${f}: PO number read`);
   ok(await p.inputValue("[name=doc_date]") === (xl ? "2026-11-06" : "2026-11-05"), `${f}: PO date read`);
   ok(await p.inputValue("[name=party_id]") !== "", `${f}: customer matched by GSTIN`);
-  const rows = await p.$$eval("#lines tr", (rs) => rs.map((r) => ["qty", "rate", "amount"].map((n) => Number(r.querySelector(`[name=${n}]`).value))));
+  const rows = await p.$$eval("#lines tr.line", (rs) => rs.map((r) => ["qty", "rate", "amount"].map((n) => Number(r.querySelector(`[name=${n}]`).value))));
   ok(JSON.stringify(rows) === (xl ? "[[400,142.5,57000],[1000,3.25,3250]]" : "[[500,142.5,71250],[300,118,35400],[2000,3.25,6500]]"), `${f}: item lines read ${JSON.stringify(rows)}`);
-  ok(await p.inputValue("#lines tr:first-child [name=product_id]") === "1", `${f}: line 1 matched to our item`);
+  ok(await p.inputValue("#lines tr.line:first-child [name=product_id]") === "1", `${f}: line 1 matched to our item`);
   await p.screenshot({ path: join(SHOTS, `po_review_${xl ? "excel" : "photo"}.png`), fullPage: true });
 }
 
@@ -792,6 +792,37 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
   ok(!(await getJ("/api/d/grn/" + oldGrn.id)).doc.parent_id, "GRN unlinked from the PO");
   const refused = await post("/api/link-old/doc/" + oldGrn.id, { parent_id: po.id });
   ok(/switched off/.test(refused.error || refused.message || ""), "server refuses linking after the period " + JSON.stringify(refused));
+}
+// parts / sub-items of a finished good on a sales order: read from the PO, typed in, saved and printed
+{
+  const nested = await p.evaluate(async () => {
+    const { _test: t } = await import("/js/pdfread.js");
+    const row = (...cells) => ({ cells: cells.map((c, i) => ({ x: i * 100, x2: i * 100 + 90, text: c })), text: cells.join("  ") });
+    const rows = [row("Sr", "Part No", "Description", "Qty", "UOM", "Rate", "Amount"),
+      row("1", "SAC-FL-0812", "Fuel Line Assy", "100", "NOS", "245", "24500"),
+      row("1.1", "RM-1", "PA12 Tube", "0.45", "MTR", "", ""),
+      row("1.2", "BO-1", "- Quick Connector", "200", "NOS", "", ""),
+      row("2", "", "Tooling charges", "1", "NOS", "15000", "15000")];
+    return t.nestParts(t.linesFromLayout(rows));
+  });
+  ok(nested.length === 2 && nested[0].parts?.length === 2 && nested[0].parts[0].qty_per === 0.45 && nested[0].parts[1].qty_per === 2
+    && nested[0].parts[1].description === "Quick Connector" && !nested[1].parts, "PO rows under a finished good read as its parts " + JSON.stringify(nested.map((l) => l.parts)));
+  const soNew = (await getJ("/api/d/customer_po")).rows.find((r) => r.status === "Open") || (await getJ("/api/d/customer_po")).rows[0];
+  await p.goto(U + "/#/d/customer_po/" + soNew.id); await p.waitForSelector("#lines tr.line");
+  await p.click("#lines tr.line:first-child .partsbtn");
+  await p.selectOption("#lines tr.partsrow:not([hidden]) tr.pt:last-child [name=pt_item]", "2");
+  await p.fill("#lines tr.partsrow:not([hidden]) tr.pt:last-child [name=pt_qty]", "0.5"); await p.dispatchEvent("#lines tr.partsrow:not([hidden]) tr.pt:last-child [name=pt_qty]", "input");
+  await p.click("#lines tr.partsrow:not([hidden]) .addpt");
+  await p.fill("#lines tr.partsrow:not([hidden]) tr.pt:last-child [name=pt_desc]", "Customer supplied sleeve");
+  await p.fill("#lines tr.partsrow:not([hidden]) tr.pt:last-child [name=pt_qty]", "1");
+  const fgQty = Number(await p.inputValue("#lines tr.line:first-child [name=qty]"));
+  ok((await p.textContent("#lines tr.partsrow:not([hidden]) tr.pt:first-child .pt_total")).replace(/,/g, "") === String(fgQty * 0.5), "part total = qty per piece x order qty");
+  await p.click("button.primary:has-text('Save')"); await p.waitForSelector("text=saved");
+  const saved = (await getJ("/api/d/customer_po/" + soNew.id)).lines[0].parts;
+  ok(saved?.length === 2 && Number(saved[0].product_id) === 2 && saved[0].qty_per === 0.5 && saved[1].description === "Customer supplied sleeve", "parts saved on the order line " + JSON.stringify(saved));
+  await p.waitForSelector(".partsbtn.has"); ok((await p.textContent("#lines tr.line:first-child .partsbtn")).includes("2 parts"), "order shows 2 parts after saving");
+  await p.goto(U + `/#/d/customer_po/${soNew.id}/print`); await p.waitForSelector("tr.item.sub");
+  ok((await p.textContent("table.inv")).includes("Customer supplied sleeve"), "printed sales order lists the parts");
 }
 await p.goto(U + "/#/users/new"); await p.waitForSelector("[name=username]");
 await p.fill("[name=username]", "priya.accounts"); await p.fill("[name=full_name]", "Priya"); await p.selectOption("[name=role]", "Accounts");

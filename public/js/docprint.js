@@ -61,7 +61,8 @@ export async function docPrint({ api, layout, S }, type, id) {
           <td colspan="${priced ? 4 : 3}">${doc.party_gstin ? `<b>GSTIN :</b> ${h(doc.party_gstin)}<br>` : ""}${deliveryLine(type, doc)}</td></tr>
         <tr class="th"><td>S No</td><td>Part No</td><td>Description</td><td>HSN</td><td>Qty</td><td>UOM</td>${priced ? "<td>Rate</td><td>Amount</td>" : ""}</tr>
         ${lines.map((l, i) => `<tr class="item"><td class="c">${i + 1}</td><td>${h(l.party_part_no)}</td><td>${h(l.description)}</td><td class="c">${h(l.hsn)}</td>
-          <td class="r">${qty(l.qty)}</td><td class="c">${h(l.uom)}</td>${priced ? `<td class="r">${money(l.rate)}</td><td class="r">${money(l.amount)}</td>` : ""}</tr>`).join("")}
+          <td class="r">${qty(l.qty)}</td><td class="c">${h(l.uom)}</td>${priced ? `<td class="r">${money(l.rate)}</td><td class="r">${money(l.amount)}</td>` : ""}</tr>${(Array.isArray(l.parts) ? l.parts : []).map((x) => `<tr class="item sub"><td></td><td>${h(x.part_no)}</td><td>&nbsp;&nbsp;↳ ${h(x.description)}${x.qty_per !== null && x.qty_per !== "" ? ` <small>(${qty(x.qty_per)} / pc)</small>` : ""}</td><td></td>
+          <td class="r">${x.qty_per !== null && x.qty_per !== "" ? qty(Number(x.qty_per) * Number(l.qty || 0)) : ""}</td><td class="c">${h(x.uom)}</td>${priced ? "<td></td><td></td>" : ""}</tr>`).join("")}`).join("")}
         ${'<tr class="item empty">' + "<td></td>".repeat(cols) + "</tr>"}${("<tr class=\"item empty\">" + "<td></td>".repeat(cols) + "</tr>").repeat(blanks)}
         ${doc.notes ? `<tr class="notes"><td colspan="${cols}"><b>Notes :</b> ${nl(doc.notes)}</td></tr>` : ""}
         ${priced ? `<tr class="grand"><td colspan="5" rowspan="${taxRows.length + 2}"><b>Amount in words :</b><br>${h(amountInWords(total))}</td><td colspan="2">Taxable value</td><td class="r">${money(sub)}</td></tr>

@@ -128,6 +128,24 @@ table.lines { border-collapse: collapse; width: 100%; }
 .lines .newbox select { width: auto; }
 .lines .rm { border: 0; background: none; color: var(--err-ink); cursor: pointer; font-size: 1rem; }
 .lines .ln { color: var(--muted); font-size: .85rem; }
+/* parts / sub-items of a finished good on a sales order */
+.lines .partsbtn { display: inline-block; margin-top: 3px; border: 1px dashed #b9c6d3; background: transparent; color: var(--brand-2); border-radius: 6px; font-size: .78rem; padding: 1px 7px; cursor: pointer; white-space: nowrap; }
+.lines .partsbtn.has { border-style: solid; background: #eef5fc; font-weight: 600; }
+.lines .partsbtn.open { background: var(--brand-2); color: #fff; border-color: var(--brand-2); }
+.lines tr.partsrow > td { padding-top: 0; }
+.partsbox { position: sticky; left: 0; max-width: min(100%, calc(100vw - 2.5rem)); box-sizing: border-box; border-left: 3px solid var(--brand-2); background: #f5f9fd; border-radius: 0 8px 8px 0; padding: .4rem .6rem .5rem; margin: 0 0 .45rem; }
+.partsbox .ptitle { font-size: .85rem; margin-bottom: .2rem; }
+.partsbox .pbtns { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .3rem; }
+.partsbox .pbtns .btn.small { margin: 0; }
+.lines.parts { width: auto; }
+.lines.parts th { font-size: .72rem; }
+.lines.parts td:nth-child(4) { width: auto; } .lines.parts input[name=pt_desc] { width: 300px; }
+.lines.parts input[name=pt_part] { width: 110px; } .lines.parts input[name=pt_qty] { width: 70px; } .lines.parts input[name=pt_uom] { width: 58px; }
+.lines.parts select.prod { width: 190px; }
+.lines.parts td.pt_total { font-weight: 600; white-space: nowrap; min-width: 60px; }
+.lines.parts .pn { color: var(--muted); font-size: .8rem; }
+.lines.parts .up, .lines.parts .rmpt { border: 0; background: none; cursor: pointer; font-size: .95rem; padding: 0 .25rem; }
+.lines.parts .rmpt { color: var(--err-ink); } .lines.parts .up { color: var(--muted); }
 .totals { display: flex; flex-wrap: wrap; gap: 1.2rem; align-items: end; margin: .6rem 0; padding: .55rem .7rem; background: #f6f8fb; border-radius: 8px; }
 .totals label { width: 220px; }
 [hidden] { display: none !important; }
@@ -519,6 +537,7 @@ p.small { font-size: .8rem; margin: .3rem 0 0; }
   html[data-theme="dark"] .grid tr.inactive td { color: #66788a; }
   html[data-theme="dark"] table.grid tr.tot td { background: #1c2b39; }
   html[data-theme="dark"] .lines th { color: #a9b8c6; }
+  html[data-theme="dark"] .partsbox { background: #142230; } html[data-theme="dark"] .lines .partsbtn.has { background: #182c40; } html[data-theme="dark"] .lines .partsbtn.open { background: #1f6fb5; color: #fff; }
   html[data-theme="dark"] .lvl-edit { background: #173a26; } html[data-theme="dark"] .lvl-view { background: #1b2f47; } html[data-theme="dark"] .lvl-none { background: #1c2630; }
   html[data-theme="dark"] .drop { border-color: #3d5268; }
   html[data-theme="dark"] .drop.hover, html[data-theme="dark"] .step { background: #182c40; border-color: #2c4a66; }

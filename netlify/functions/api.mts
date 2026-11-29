@@ -432,7 +432,9 @@ route("GET", "/api/d/:type/options", async (c) => {
   const free_refs = (d as any).own && Number(counter?.value) ? (await q(`SELECT $2 || '-' || LPAD(n::text, 5, '0') AS ref FROM generate_series(1, $3::int) AS n
     WHERE NOT EXISTS (SELECT 1 FROM documents WHERE doc_type = $1 AND UPPER(ref_no) = $2 || '-' || LPAD(n::text, 5, '0')) ORDER BY n DESC LIMIT 30`,
     [c.params.type, (d as any).prefix, Number(counter.value)])).map((r: any) => r.ref) : [];
-  return json({ parties, products, recent, next_ref, free_refs });
+  // Sales order: each sellable item's material list, to fill a finished good's parts in one click.
+  const bom = c.params.type === "customer_po" ? await q(BOM_SQL + " ORDER BY b.product_id, b.id") : [];
+  return json({ parties, products, recent, next_ref, free_refs, bom });
 });
 
 route("GET", "/api/d/:type/:id", async (c) => {
@@ -503,7 +505,27 @@ route("POST", "/api/d/:type/save", async (c) => {
       let gstRate = num(l.gst_rate);
       if (gstRate === null && pid) gstRate = num((await query("SELECT gst_rate FROM products WHERE id = $1", [pid]))[0]?.gst_rate);
       if (gstRate !== null && (gstRate < 0 || gstRate > 100)) fail(400, `Line "${desc || part}": GST % must be between 0 and 100.`);
-      lines.push([pid, part, desc, str(l.hsn), qty, str(l.uom).toUpperCase(), rate, amount, gstRate ?? 18]);
+      // Parts / sub-items that make up this finished good (sales orders only), as quantity per 1 piece.
+      const parts: any[] = [];
+      if (type === "customer_po") for (const x of (Array.isArray(l.parts) ? l.parts : []).slice(0, 100)) {
+        const xp = num(x.product_id), xd = str(x.description).slice(0, 300), xn = str(x.part_no).slice(0, 80), xq = num(x.qty_per);
+        if (!xp && !xd && !xn) continue;
+        if (xq !== null && xq < 0) fail(400, `Line "${desc || part}": part quantity cannot be below 0.`);
+        parts.push({ product_id: xp, part_no: xn, description: xd, qty_per: xq, uom: str(x.uom).toUpperCase().slice(0, 12) });
+      }
+      if (parts.length && l.save_bom && pid) {
+        const canBom = LEVELS.indexOf(c.perms.production || "none") >= LEVELS.indexOf("edit") || LEVELS.indexOf(c.perms.products || "none") >= LEVELS.indexOf("edit");
+        const linked = parts.filter((x) => x.product_id && x.product_id !== pid && x.qty_per > 0);
+        if (!canBom) messages.push(`Note: the parts of "${desc || part}" were not saved as its material list: your role cannot change Products.`);
+        else if (linked.length) {
+          const per = new Map<number, number>();
+          for (const x of linked) per.set(x.product_id, (per.get(x.product_id) || 0) + x.qty_per);
+          await query("DELETE FROM product_bom WHERE product_id = $1", [pid]);
+          for (const [comp, q1] of per) await query("INSERT INTO product_bom (product_id, component_id, qty_per) VALUES ($1, $2, $3)", [pid, comp, q1]);
+          messages.push(`Material per piece of "${desc || part}" updated from this order (${per.size} item${per.size === 1 ? "" : "s"}).`);
+        }
+      }
+      lines.push([pid, part, desc, str(l.hsn), qty, str(l.uom).toUpperCase(), rate, amount, gstRate ?? 18, parts.length ? JSON.stringify(parts) : null]);
     }
     const subtotal = Math.round(lines.reduce((s, l) => s + (l[7] || 0), 0) * 100) / 100;
     // GST: same state as us = CGST + SGST, other state = IGST; amounts worked out per line rate unless typed.
@@ -560,8 +582,8 @@ route("POST", "/api/d/:type/save", async (c) => {
         Object.values(all)))[0].id;
     }
     for (let i = 0; i < lines.length; i++)
-      await query(`INSERT INTO document_lines (document_id, line_no, product_id, party_part_no, description, hsn, qty, uom, rate, amount, gst_rate)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, [id, i + 1, ...lines[i]]);
+      await query(`INSERT INTO document_lines (document_id, line_no, product_id, party_part_no, description, hsn, qty, uom, rate, amount, gst_rate, parts)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`, [id, i + 1, ...lines[i]]);
     const parentId = (await query("SELECT parent_id FROM documents WHERE id = $1", [id]))[0]?.parent_id;
     if (parentId) await refreshStatus(query, parentId);
     return { id, ref_no: refNo, party: partyName, total: header.total_amount };
@@ -1311,10 +1333,19 @@ async function planNeeds(lines: any[]) {
   const noCycle: string[] = [], noBom: string[] = [];
   const mat = new Map<number, { plan: number; left: number }>();
   const bom = await q("SELECT product_id, component_id, qty_per FROM product_bom WHERE product_id = ANY($1)", [lines.map((l) => l.product_id)]);
+  // A row made for a sales order uses the parts listed on that order's line (linked items only), if any.
+  const orderIds = [...new Set(lines.map((l) => l.order_id).filter(Boolean))];
+  const orderParts = orderIds.length ? await q("SELECT document_id, product_id, parts FROM document_lines WHERE document_id = ANY($1) AND parts IS NOT NULL", [orderIds]) : [];
+  const fromOrder = (l: any) => {
+    const ol = orderParts.find((o) => o.document_id === l.order_id && o.product_id === l.product_id);
+    const list = (Array.isArray(ol?.parts) ? ol.parts : []).filter((x: any) => x.product_id && Number(x.qty_per) > 0);
+    return list.map((x: any) => ({ product_id: l.product_id, component_id: Number(x.product_id), qty_per: Number(x.qty_per) }));
+  };
   for (const l of lines) {
     const left = Math.max(0, l.planned_qty - l.done), ct = Number(l.cycle_time) || 0;
     if (ct > 0) { hoursPlan += (l.planned_qty * ct) / 3600; hoursLeft += (left * ct) / 3600; } else noCycle.push(l.code);
-    const parts = bom.filter((b) => b.product_id === l.product_id);
+    const own = l.order_id ? fromOrder(l) : [];
+    const parts = own.length ? own : bom.filter((b) => b.product_id === l.product_id);
     if (!parts.length) noBom.push(l.code);
     for (const b of parts) {
       const m = mat.get(b.component_id) || { plan: 0, left: 0 };
