@@ -488,6 +488,19 @@ p.small { font-size: .8rem; margin: .3rem 0 0; }
 @media (max-width: 760px) { .top { gap: .55rem; padding-left: .75rem; padding-right: .6rem; } .brand { white-space: nowrap; } .bell { padding: .3rem .3rem; } }
 
 /* Night colours apply on screen only: printing, Save as PDF and the document previews stay black on white. */
+/* Proforma invoice: what to ask the customer for */
+.pf-ask .pf-kind { display: flex; align-items: center; gap: .45rem; padding: .4rem .6rem; margin: .25rem 0; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.pf-ask .pf-kind.on { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, transparent); }
+.pf-ask .pf-kind input[type=radio] { width: auto; margin: 0; }
+.pf-ask .pct { display: inline-flex; align-items: center; gap: .25rem; }
+.pf-ask .pct input { width: 4.5rem; }
+.pf-ask .pf-other { width: 9rem; }
+.pf-ask .pf-terms { display: block; margin: -.1rem 0 .3rem 2rem; }
+.pf-ask .pf-due { margin-top: .6rem; font-size: 1.1rem; }
+.pf-ask .pf-due b { color: var(--brand); font-size: 1.3rem; }
+.pf-sum { margin: .6rem 0 .3rem auto; }
+table.inv tr.pf-pay td { font-size: 11pt; background: #fff7d6; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
 @media screen {
   html[data-theme="dark"] {
     color-scheme: dark;

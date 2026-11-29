@@ -2525,6 +2525,174 @@ route("POST", "/api/notifications/test", async (c) => {
   return json({ ok: true });
 });
 
+// ---------------------------------------------------------------- proforma invoices
+// A proforma asks the customer to pay before dispatch: the advance as per the payment terms, or the balance
+// still due after what was already received. Made from a quotation, a sales order or a sales invoice.
+const PF_SOURCES: Record<string, string> = { quotation: "Quotation", customer_po: "Sales Order", invoice: "Sales Invoice" };
+const PF_KINDS = ["advance", "balance", "full", "other"];
+const PF_COLS = `id, pi_no, to_char(pi_date, 'YYYY-MM-DD') AS pi_date, source_type, source_id, source_ref, customer_id, party_name, party_gstin,
+  po_no, to_char(po_date, 'YYYY-MM-DD') AS po_date, lines, tax_type, subtotal, cgst, sgst, igst, total, received, kind, advance_pct,
+  amount_due, terms, notes, status, created_at`;
+
+/** "50% advance", "Advance 30 %", "100% adv" -> { pct, text } from the first text that has one. */
+function advanceFromTerms(texts: unknown[]) {
+  for (const t of texts) {
+    const s = str(t);
+    if (!s) continue;
+    const m = s.match(/(\d{1,3}(?:\.\d+)?)\s*%\s*(?:of\s+[\w\s]{0,20}?)?(?:advance|adv\b)/i) || s.match(/(?:advance|adv\b)[^%\d\n]{0,30}(\d{1,3}(?:\.\d+)?)\s*%/i);
+    if (m && Number(m[1]) > 0 && Number(m[1]) <= 100) {
+      const line = s.split(/\n/).find((x) => x.includes(m[0])) || m[0];
+      return { pct: Number(m[1]), text: line.trim().slice(0, 200) };
+    }
+  }
+  return { pct: null as number | null, text: "" };
+}
+
+/** Money received from the customer against sales orders (advances + what their invoices got paid). */
+async function receivedForOrders(orderIds: number[], partyId: number | null) {
+  if (!orderIds.length || !partyId) return { received: 0, payments: [] as any[] };
+  const pays = await q(`SELECT id, to_char(pay_date, 'YYYY-MM-DD') AS pay_date, amount, mode, reference FROM payments
+    WHERE direction = 'in' AND order_id = ANY($1::int[]) ORDER BY pay_date, id`, [orderIds]);
+  const st = await billStatus("in", partyId);
+  const onInvoices = st.rows.filter((r: any) => r.order_id && orderIds.includes(Number(r.order_id)))
+    .reduce((t: number, r: any) => t + r.direct + r.auto, 0);
+  return { received: round2(pays.reduce((t, p) => t + Number(p.amount), 0) + onInvoices), payments: pays, onInvoices: round2(onInvoices) };
+}
+
+/** Everything a new proforma needs from its source document. */
+async function proformaDraft(type: string, id: number) {
+  if (!PF_SOURCES[type]) fail(404, "A proforma can be made from a quotation, sales order or sales invoice.");
+  const settings = Object.fromEntries((await q("SELECT key, value FROM settings WHERE key IN ('company_gstin', 'company_state', 'quotation_terms', 'invoice_terms')")).map((r: any) => [r.key, r.value]));
+  let src: any, lines: any[], customer: any = null, termsTexts: unknown[] = [], received = 0, payments: any[] = [];
+  if (type === "invoice") {
+    const inv = await one(`SELECT ${INV_COLS} FROM invoices WHERE id = $1`, [id]);
+    if (!inv) fail(404, "Invoice not found");
+    customer = inv.customer_id ? await one("SELECT id, name, gstin, state, payment_terms FROM customers WHERE id = $1", [inv.customer_id]) : null;
+    const il = await q("SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY line_no", [id]);
+    lines = il.map((l: any) => ({ part_no: l.part_no || l.material_code || "", description: l.description, hsn: l.hsn, qty: l.qty, uom: l.uom, rate: l.rate, amount: l.amount, gst_rate: l.gst_rate ?? inv.gst_rate }));
+    const st = await billStatus("in", inv.customer_id);
+    const bill: any = st.rows.find((r: any) => r.id === inv.id);
+    received = bill ? bill.paid : 0;
+    src = { ref: inv.inv_no, party_id: inv.customer_id, party_name: customer?.name || str(inv.bill_to).split("\n")[0], party_gstin: inv.gstin || customer?.gstin,
+      po_no: inv.po_no, po_date: inv.po_date, tax_type: inv.tax_type, subtotal: inv.subtotal, cgst: inv.cgst, sgst: inv.sgst, igst: inv.igst, total: inv.total, status: inv.status };
+    termsTexts = [inv.payment_terms, customer?.payment_terms];
+  } else {
+    const doc = await one(`SELECT ${DOC_COLS} FROM documents WHERE id = $1 AND doc_type = $2`, [id, type]);
+    if (!doc) fail(404, "Not found");
+    customer = doc.party_id ? await one("SELECT id, name, gstin, state, payment_terms FROM customers WHERE id = $1", [doc.party_id]) : null;
+    const dl = await q(`SELECT l.*, COALESCE(l.gst_rate, p.gst_rate) AS gst_rate FROM document_lines l LEFT JOIN products p ON p.id = l.product_id
+      WHERE l.document_id = $1 ORDER BY l.line_no`, [id]);
+    lines = dl.map((l: any) => ({ part_no: l.party_part_no || "", description: l.description, hsn: l.hsn, qty: l.qty, uom: l.uom, rate: l.rate, amount: l.amount, gst_rate: l.gst_rate ?? 18 }));
+    // Older documents may have no GST split saved: work it out from the lines.
+    let { tax_type: taxType, cgst, sgst, igst } = doc;
+    const sub = round2(lines.reduce((t, l) => t + Number(l.amount || 0), 0));
+    if (!taxType) {
+      taxType = gstTaxType(settings, doc.party_gstin || customer?.gstin, customer?.state);
+      const g = gstTotals(lines, taxType);
+      ({ cgst, sgst, igst } = g);
+    }
+    const total = Number(doc.total_amount) || round2(sub + Number(cgst || 0) + Number(sgst || 0) + Number(igst || 0));
+    // Money already received: against this sales order, or (for a quotation) against the sales orders made from it.
+    const orders = type === "customer_po" ? [id]
+      : (await q("SELECT id FROM documents WHERE parent_id = $1 AND doc_type = 'customer_po' AND status <> 'Cancelled'", [id])).map((r: any) => r.id);
+    ({ received, payments } = await receivedForOrders(orders, doc.party_id));
+    src = { ref: doc.ref_no, party_id: doc.party_id, party_name: doc.party_name, party_gstin: doc.party_gstin || customer?.gstin,
+      po_no: type === "customer_po" ? doc.doc_no : null, po_date: type === "customer_po" ? doc.doc_date : null,
+      tax_type: taxType, subtotal: doc.subtotal ?? sub, cgst, sgst, igst, total, status: doc.status, order_ids: orders };
+    termsTexts = [doc.terms, customer?.payment_terms, type === "quotation" ? settings.quotation_terms : null];
+  }
+  const adv = advanceFromTerms(termsTexts);
+  const total = round2(Number(src.total || 0));
+  received = round2(received);
+  const kind = type === "invoice" || received > 0.5 ? "balance" : adv.pct ? "advance" : "full";
+  const earlier = await q(`SELECT id, pi_no, to_char(pi_date, 'YYYY-MM-DD') AS pi_date, kind, amount_due, status FROM proformas
+    WHERE source_type = $1 AND source_id = $2 ORDER BY id DESC`, [type, id]);
+  return {
+    source_type: type, source_id: id, source_label: PF_SOURCES[type], source_ref: src.ref, source_status: src.status,
+    customer_id: src.party_id, party_name: src.party_name, party_gstin: src.party_gstin || "", po_no: src.po_no || "", po_date: src.po_date || null,
+    lines, tax_type: src.tax_type, subtotal: round2(Number(src.subtotal || 0)), cgst: round2(Number(src.cgst || 0)), sgst: round2(Number(src.sgst || 0)),
+    igst: round2(Number(src.igst || 0)), total, received, payments, kind, advance_pct: adv.pct, terms_text: adv.text,
+    customer_terms: customer?.payment_terms || "", earlier,
+  };
+}
+
+/** What to ask for: advance % of the total (less anything already received), the balance, the full value or a typed amount. */
+function proformaDue(kind: string, total: number, received: number, pct: number | null, typed: number | null) {
+  if (kind === "advance") return round2(Math.max(0, (total * (pct || 0)) / 100 - received));
+  if (kind === "balance") return round2(Math.max(0, total - received));
+  if (kind === "full") return round2(total);
+  return round2(Math.max(0, typed || 0));
+}
+
+route("GET", "/api/proforma", async (c) => {
+  require(c, "sales_invoice");
+  const qs = str(new URL(c.req.url).searchParams.get("q"));
+  const range = periodRange(new URL(c.req.url));
+  const params: unknown[] = [];
+  let sql = `SELECT id, pi_no, to_char(pi_date, 'YYYY-MM-DD') AS pi_date, source_type, source_id, source_ref, party_name, po_no, total, received, kind, advance_pct, amount_due, status
+    FROM proformas WHERE TRUE`;
+  if (qs) { params.push(`%${qs}%`); sql += ` AND (pi_no ILIKE $1 OR party_name ILIKE $1 OR po_no ILIKE $1 OR source_ref ILIKE $1)`; }
+  if (range.from) { params.push(range.from); sql += ` AND pi_date >= $${params.length}`; }
+  if (range.to) { params.push(range.to); sql += ` AND pi_date <= $${params.length}`; }
+  return json({ rows: await q(sql + " ORDER BY pi_date DESC, id DESC LIMIT 1000", params) });
+});
+
+route("GET", "/api/proforma/new/:type/:id", async (c) => {
+  require(c, "sales_invoice", "edit");
+  const draft = await proformaDraft(c.params.type, Number(c.params.id));
+  const fy = fyOf(todayIso());
+  const counter = await one("SELECT value FROM counters WHERE name = $1", [`proforma_${fy}`]);
+  return json({ ...draft, pi_date: todayIso(), next_no: `PI/${fy}-${String(Number(counter?.value || 0) + 1).padStart(3, "0")}` });
+});
+
+route("GET", "/api/proforma/:id", async (c) => {
+  require(c, "sales_invoice");
+  const pf = await one(`SELECT ${PF_COLS} FROM proformas WHERE id = $1`, [Number(c.params.id)]);
+  if (!pf) fail(404, "Not found");
+  return json({ pf: { ...pf, source_label: PF_SOURCES[pf.source_type] } });
+});
+
+route("POST", "/api/proforma/save", async (c) => {
+  require(c, "sales_invoice", "edit");
+  const b = c.body;
+  const id = num(b.id);
+  const kind = PF_KINDS.includes(b.kind) ? b.kind : "advance";
+  const pct = num(b.advance_pct);
+  if (kind === "advance" && !(pct && pct > 0 && pct <= 100)) fail(400, "Type the advance % (1 to 100).");
+  const day = isoDate(b.pi_date) || todayIso();
+  const status = ["Sent", "Paid", "Cancelled"].includes(b.status) ? b.status : "Sent";
+  if (id) {
+    const pf = await one("SELECT total, received FROM proformas WHERE id = $1", [id]);
+    if (!pf) fail(404, "Not found");
+    const due = proformaDue(kind, Number(pf.total), Number(pf.received), pct, num(b.amount_due));
+    if (!(due > 0) && status !== "Cancelled") fail(400, "Nothing to ask for: the amount payable is zero.");
+    await q(`UPDATE proformas SET pi_date = $1, kind = $2, advance_pct = $3, amount_due = $4, terms = $5, notes = $6, status = $7 WHERE id = $8`,
+      [day, kind, kind === "advance" ? pct : null, due, str(b.terms).slice(0, 4000) || null, str(b.notes).slice(0, 4000) || null, status, id]);
+    return json({ id });
+  }
+  // New: the items, totals and money received are taken from the source again here, so they are current.
+  const d: any = await proformaDraft(str(b.source_type), Number(b.source_id));
+  const due = proformaDue(kind, d.total, d.received, pct, num(b.amount_due));
+  if (!(due > 0)) fail(400, kind === "balance" ? "Nothing to ask for: the full amount is already received." : "Nothing to ask for: the amount payable is zero.");
+  const fy = fyOf(day);
+  const row = await tx(async (query) => {
+    const no = await nextCode(query, `proforma_${fy}`, `PI/${fy}`, 3);
+    return (await query(`INSERT INTO proformas (pi_no, pi_date, source_type, source_id, source_ref, customer_id, party_name, party_gstin, po_no, po_date,
+        lines, tax_type, subtotal, cgst, sgst, igst, total, received, kind, advance_pct, amount_due, terms, notes, status, created_by)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25) RETURNING id, pi_no`,
+      [no, day, d.source_type, d.source_id, d.source_ref, d.customer_id, d.party_name, d.party_gstin, d.po_no || null, isoDate(d.po_date),
+        JSON.stringify(d.lines), d.tax_type, d.subtotal, d.cgst, d.sgst, d.igst, d.total, d.received, kind, kind === "advance" ? pct : null, due,
+        str(b.terms).slice(0, 4000) || null, str(b.notes).slice(0, 4000) || null, status, c.user!.id]))[0];
+  });
+  return json({ id: row.id, pi_no: row.pi_no });
+});
+
+route("DELETE", "/api/proforma/:id", async (c) => {
+  require(c, "sales_invoice", "edit");
+  await q("DELETE FROM proformas WHERE id = $1", [Number(c.params.id)]);
+  return json({ message: "Deleted." });
+});
+
 // ---------------------------------------------------------------- handler
 export default async (req: Request, _context?: Context) => {
   const url = new URL(req.url);
