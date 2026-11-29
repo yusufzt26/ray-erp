@@ -814,6 +814,16 @@ await p.evaluate(() => localStorage.clear()); await p.reload(); await p.waitForS
 ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", "night mode remembered on another device");
 await p.click("#theme-btn"); await p.waitForTimeout(400);
 ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light", "back to day mode");
+// Profit & Material Cost: FG-00001 uses 0.45 MTR of RM-00001 per piece, so its cost follows the tube's purchase rate
+{
+  const d = await p.evaluate(async () => (await fetch("/api/reports/costing")).json());
+  const fg = d.products.find((r) => r.code === "FG-00001");
+  const rm = d.materials.find((m) => m.code === "RM-00001");
+  ok(fg && fg.cost > 0 && rm && Math.abs(rm.qty - fg.qty * 0.45) < 1e-6 && Math.abs(fg.cost - rm.value) < 0.01, "profit report costs sold items from material per piece");
+  await p.goto(U + "/#/costing?from=2000-01-01"); await p.waitForSelector("tr[data-href^='#/costing/invoice/']");
+  await p.click("tr[data-href^='#/costing/invoice/'] td:nth-child(2)"); await p.waitForSelector("text=Material and parts used for this invoice");
+  ok(true, "profit report opens an invoice breakdown");
+}
 ok(errors.length === 0, "no page errors " + errors.join(" | "));
 await b.close();
 console.log(failed ? `${failed} FAILED` : "ALL PASSED");

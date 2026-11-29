@@ -9,6 +9,7 @@ import { attachSuggest } from "./suggest.js";
 import { saveWorkbook } from "./download.js";
 import { bankPages } from "./bank.js";
 import { planPages } from "./plan.js";
+import { costingPages } from "./costing.js";
 import { DASHBOARDS, defaultDash, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
 import { bellHtml, forgetDevice, homeBanner, mountBell, startNotifications, stopNotifications, wireHomeBanner } from "./notify.js";
@@ -75,10 +76,11 @@ function layout(body) {
     <a href="#/" class="${r === "#/" || r === "" ? "on" : ""}">🏠 Home</a>
     ${navGroup("Sales", "sales", can("sales_invoice") ? `<a href="#/invoices" class="${on("#/invoices")}">🧾 Sales Invoices</a>` : "")}
     ${navGroup("Purchase", "purchase", "")}
-    ${can("stock") || can("production") || can("sales_invoice") || can("accounts") ? '<div class="sec">Stock & Accounts</div>' : ""}
+    ${can("stock") || can("production") || can("sales_invoice") || can("accounts") || can("costing") ? '<div class="sec">Stock & Accounts</div>' : ""}
     ${can("stock") ? `<a href="#/stock" class="${on("#/stock")}">📊 Stock</a>` : ""}
     ${can("production") ? `<a href="#/production" class="${on("#/production")}">🏭 Production</a>` : ""}
     ${can("sales_invoice") ? `<a href="#/sales-register" class="${on("#/sales-register")}">📈 Sales Register</a>` : ""}
+    ${can("costing") ? `<a href="#/costing" class="${on("#/costing")}">💹 Profit & Material Cost</a>` : ""}
     ${can("accounts") ? `<a href="#/accounts" class="${on("#/accounts") || on("#/payments")}">💰 Accounts</a>
       <a href="#/bank" class="${on("#/bank")}">🏦 Bank</a>` : ""}
     <div class="sec">Masters</div>
@@ -993,6 +995,7 @@ pages.forbidden = () => layout(`<h1>Not allowed</h1><p>Your role does not have a
 pages.notFound = () => layout(`<h1>Page not found</h1><p><a class="btn" href="#/">Back to Home</a></p>`);
 
 const more = morePages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
+const costing = costingPages({ api, layout, $ });
 const bank = bankPages({ api, layout, can, flash, $, $$, errorBox, busy });
 const plan = planPages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden(), bomCard: (p, ed) => more.bomCard(p, ed) });
 const inv = invoicePages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
@@ -1068,6 +1071,12 @@ async function routeInner() {
       return p[1] === "expenses" ? await bank.expenses() : await bank.bank();
     }
     if (p[0] === "load-data") return await more.loadData();
+    if (p[0] === "costing") {
+      if (!can("costing")) return pages.forbidden();
+      if (p[1] === "invoice" && p[2]) return await costing.invoice(p[2]);
+      if (p[1] === "product" && p[2]) return await costing.product(p[2]);
+      return await costing.report();
+    }
     if (p[0] === "sales-register") return can("sales_invoice") ? await more.salesRegister() : pages.forbidden();
     if (p[0] === "accounts" || p[0] === "payments") {
       if (!can("accounts")) return pages.forbidden();

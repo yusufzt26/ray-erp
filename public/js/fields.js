@@ -14,6 +14,7 @@ export const MODULES = {
   stock: "Stock",
   production: "Production Plan",
   accounts: "Accounts (receivable / payable)",
+  costing: "Profit & Material Cost",
   purchase_order: "Purchase Orders",
   grn: "Goods Receipts (GRN)",
   vendor_invoice: "Vendor Invoices",
