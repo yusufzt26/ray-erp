@@ -322,9 +322,20 @@ table.bank .det input.qty { width: 100px; margin-left: 4px; }
 .pill.exp { background: #fdebd3; color: #8a4b08; font-weight: 600; }
 /* GST on documents */
 input.gstpct { width: 4.5rem; }
+/* every GST field = one label line, then the box, then (only under GST type) a hint; tops line up */
+.gsttot { align-items: flex-start; }
+.gsttot label, .gsttot .tv { width: 200px; }
 .gsttot label.tx { width: 150px; }
-.gsttot .pct { color: #5a6877; font-weight: 400; }
+.gsttot .tv > span { display: block; font-weight: 600; font-size: .9rem; }
+.gsttot .tvbox { display: block; margin-top: .18rem; padding: .34rem .5rem; border: 1px solid transparent; line-height: normal; font-size: 1rem; }
+.gsttot .pct { display: inline; margin: 0 0 0 .25rem; color: #5a6877; font-weight: 400; font-size: .85rem; }
 .gsttot #gst_why { display: block; color: #5a6877; }
+@media (max-width: 760px) {
+  .gsttot { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem .8rem; }
+  .gsttot label, .gsttot .tv, .gsttot label.tx { width: auto; min-width: 0; }
+  .gsttot .tv, .gsttot label:not(.tx), .gsttot .gstnote { grid-column: 1 / -1; }
+}
+.gsttot .gstnote:not(:has(small:not(:empty), button:not([hidden]))) { display: none; }
 .gstnote { flex-basis: 100%; display: flex; gap: .8rem; align-items: center; }
 .gstnote small:empty { display: none; }
 

@@ -665,7 +665,7 @@ pages.docForm = async (type, id, preset = null) => {
           <tbody id="lines">${lines.map((l) => lineRow(l, products, flag, type)).join("")}</tbody></table></div>
         ${editable ? '<button type="button" class="btn small" id="addline">＋ Add line</button>' : ""}
         <div class="totals gsttot">
-          <div>Taxable value: <b id="subtotal">0.00</b></div>
+          <div class="tv"><span>Taxable value</span><b id="subtotal" class="tvbox">0.00</b></div>
           <label>GST type<select name="tax_type" id="tax_type"><option value="">Auto</option>
             <option value="CGST_SGST" ${doc.tax_type === "CGST_SGST" ? "selected" : ""}>CGST + SGST (same state)</option>
             <option value="IGST" ${doc.tax_type === "IGST" ? "selected" : ""}>IGST (other state)</option></select>
