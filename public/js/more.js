@@ -1,4 +1,4 @@
-// Stock, Sales Register and Accounts screens.
+// Stock, Sales Register, Purchase Register and Accounts screens.
 import { PRODUCT_CATEGORIES, segmentFilter } from "./fields.js";
 
 const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -230,6 +230,72 @@ export function morePages(ctx) {
         ["Total", "", "", "", "", tot.subtotal, tot.cgst, tot.sgst, tot.igst, tot.total]]],
       ["By month", [["Month", "Invoices", "Taxable Value", "GST", "Total"], ...byMonth.map((g) => [monthName(g.key), g.n, g.subtotal, g.gst, g.total])]],
       ["By customer", [["Customer", "Invoices", "Taxable Value", "GST", "Total"], ...byCust.map((g) => [g.key, g.n, g.subtotal, g.gst, g.total])]],
+    ], fmt);
+    $("#exx").onclick = () => exp("xlsx");
+    $("#exc").onclick = () => exp("csv");
+  }
+
+  // ============================================================== PURCHASE REGISTER
+  async function purchaseRegister() {
+    const p = params();
+    const from = p.get("from") || fyStart(), to = p.get("to") || today();
+    const seg = p.get("segment") || "";
+    const { rows } = await api("GET", "/api/reports/purchases?" + new URLSearchParams({ from, to, segment: seg }));
+    const sum = (list, k) => r2(list.reduce((t, r) => t + Number(r[k] || 0), 0));
+    const group = (key) => {
+      const m = new Map();
+      for (const r of rows) { const g = m.get(r[key]) || []; g.push(r); m.set(r[key], g); }
+      return [...m.entries()].map(([k, list]) => ({ key: k, gstin: list[0].gstin, n: list.length, subtotal: sum(list, "subtotal"), cgst: sum(list, "cgst"), sgst: sum(list, "sgst"), igst: sum(list, "igst"),
+        gst: r2(sum(list, "cgst") + sum(list, "sgst") + sum(list, "igst")), total: sum(list, "total") }));
+    };
+    const byMonth = group("month");
+    const byVen = group("vendor").sort((a, b) => b.total - a.total);
+    const tot = { subtotal: sum(rows, "subtotal"), cgst: sum(rows, "cgst"), sgst: sum(rows, "sgst"), igst: sum(rows, "igst"), total: sum(rows, "total") };
+    const gstAll = r2(tot.cgst + tot.sgst + tot.igst);
+    const view = p.get("view") || "month";
+    const tabs = [["month", "By month"], ["vendor", "By vendor"], ["invoices", "All vendor invoices"]];
+    const qsFor = (v) => "#/purchase-register?" + new URLSearchParams({ from, to, view: v, segment: seg });
+    const gstCells = (r) => `<td class="num">${money(r.subtotal)}</td><td class="num">${money(r.cgst)}</td><td class="num">${money(r.sgst)}</td><td class="num">${money(r.igst)}</td><td class="num">${money(r.total)}</td>`;
+    const gstHead = '<th class="num">Taxable</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">IGST</th><th class="num">Total</th>';
+    let table;
+    if (view === "invoices") {
+      table = `<tr><th>Vendor Invoice No</th><th>Date</th><th>Vendor</th><th>GSTIN</th>${gstHead}</tr>
+        ${rows.map((r) => `<tr class="click" data-href="#/d/vendor_invoice/${r.id}"><td><b>${h(r.inv_no || "—")}</b><br><small class="muted">${h(r.ref_no)}</small></td><td>${dmy(r.inv_date)}</td><td>${h(r.vendor)}</td><td>${h(r.gstin)}</td>${gstCells(r)}</tr>`).join("")}
+        <tr class="tot"><td colspan="4">Total</td>${gstCells(tot)}</tr>`;
+    } else if (view === "vendor") {
+      table = `<tr><th>Vendor</th><th>GSTIN</th><th class="num">Invoices</th>${gstHead}</tr>
+        ${byVen.map((g) => `<tr><td><b>${h(g.key)}</b></td><td>${h(g.gstin)}</td><td class="num">${g.n}</td>${gstCells(g)}</tr>`).join("")}
+        <tr class="tot"><td colspan="2">Total</td><td class="num">${rows.length}</td>${gstCells(tot)}</tr>`;
+    } else {
+      table = `<tr><th>Month</th><th class="num">Invoices</th>${gstHead}</tr>
+        ${byMonth.map((g) => `<tr><td><b>${h(monthName(g.key))}</b></td><td class="num">${g.n}</td>${gstCells(g)}</tr>`).join("")}
+        <tr class="tot"><td>Total</td><td class="num">${rows.length}</td>${gstCells(tot)}</tr>`;
+    }
+    layout(`
+      <div class="head"><h1>Purchase Register</h1>
+        <div class="actions"><button class="btn" id="exx">⬇ Excel</button><button class="btn" id="exc">⬇ CSV</button></div></div>
+      <form class="filters" id="flt">
+        <label class="inline">From <input type="date" name="from" value="${from}"></label>
+        <label class="inline">To <input type="date" name="to" value="${to}"></label>
+        <input type="hidden" name="view" value="${view}">
+        ${segmentFilter(seg).replace(' onchange="this.form.requestSubmit()"', "")}
+        <button class="btn">Show</button>
+      </form>
+      <div class="quick">
+        <div class="tile"><b class="big">${rows.length}</b><span>Vendor invoices</span></div>
+        <div class="tile"><b class="big">₹ ${money(tot.subtotal)}</b><span>Taxable value</span></div>
+        <div class="tile"><b class="big">₹ ${money(gstAll)}</b><span>GST paid (CGST ${money(tot.cgst)} · SGST ${money(tot.sgst)} · IGST ${money(tot.igst)})</span></div>
+        <div class="tile"><b class="big">₹ ${money(tot.total)}</b><span>Total purchases</span></div>
+      </div>
+      <div class="tabs">${tabs.map(([k, t]) => `<a href="${qsFor(k)}" class="${view === k ? "on" : ""}">${t}</a>`).join("")}</div>
+      ${rows.length ? `<div class="scroll"><table class="grid">${table}</table></div>` : '<p class="muted">No vendor invoices in these dates.</p>'}`);
+    $("#flt").onsubmit = (e) => { e.preventDefault(); location.hash = "#/purchase-register?" + new URLSearchParams(new FormData(e.target)); };
+    const exp = (fmt) => saveSheets(`purchase_register_${from}_to_${to}.${fmt}`, [
+      ["Vendor invoices", [["Vendor Invoice No", "Our Ref", "Date", "Vendor", "GSTIN", "Taxable Value", "CGST", "SGST", "IGST", "Total"],
+        ...rows.map((r) => [r.inv_no, r.ref_no, dmy(r.inv_date), r.vendor, r.gstin, Number(r.subtotal), Number(r.cgst), Number(r.sgst), Number(r.igst), Number(r.total)]),
+        ["Total", "", "", "", "", tot.subtotal, tot.cgst, tot.sgst, tot.igst, tot.total]]],
+      ["By month", [["Month", "Invoices", "Taxable Value", "CGST", "SGST", "IGST", "Total"], ...byMonth.map((g) => [monthName(g.key), g.n, g.subtotal, g.cgst, g.sgst, g.igst, g.total])]],
+      ["By vendor", [["Vendor", "GSTIN", "Invoices", "Taxable Value", "CGST", "SGST", "IGST", "Total"], ...byVen.map((g) => [g.key, g.gstin, g.n, g.subtotal, g.cgst, g.sgst, g.igst, g.total])]],
     ], fmt);
     $("#exx").onclick = () => exp("xlsx");
     $("#exc").onclick = () => exp("csv");
@@ -572,5 +638,5 @@ export function morePages(ctx) {
     };
   }
 
-  return { loadData, bomCard, stockList, stockItem, stockMoves, stockEntry, salesRegister, accounts, statement, payments, paymentForm };
+  return { loadData, bomCard, stockList, stockItem, stockMoves, stockEntry, salesRegister, purchaseRegister, accounts, statement, payments, paymentForm };
 }

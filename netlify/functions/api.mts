@@ -1849,6 +1849,36 @@ route("GET", "/api/reports/sales", async (c) => {
   return json({ rows });
 });
 
+// ---------------------------------------------------------------- purchase register
+// Vendor invoices by date. Older records may have only a GST total: it is split by the vendor's state.
+route("GET", "/api/reports/purchases", async (c) => {
+  require(c, "vendor_invoice");
+  const sp = new URL(c.req.url).searchParams;
+  const from = isoDate(sp.get("from")) || "1900-01-01", to = isoDate(sp.get("to")) || "2999-12-31";
+  const settings = Object.fromEntries((await q("SELECT key, value FROM settings WHERE key IN ('company_gstin', 'company_state')")).map((r: any) => [r.key, r.value]));
+  const raw = await q(`SELECT d.id, d.ref_no, d.doc_no, to_char(d.doc_date, 'YYYY-MM-DD') AS doc_date, to_char(d.doc_date, 'YYYY-MM') AS month,
+      COALESCE(v.name, d.party_name) AS vendor, COALESCE(NULLIF(d.party_gstin, ''), v.gstin) AS gstin, v.state, d.status, d.segment,
+      d.tax_type, d.subtotal, d.tax_amount, d.cgst, d.sgst, d.igst, d.total_amount
+    FROM documents d LEFT JOIN vendors v ON v.id = d.party_id
+    WHERE d.doc_type = 'vendor_invoice' AND d.status <> 'Cancelled' AND d.doc_date BETWEEN $1 AND $2 AND ($3 = '' OR d.segment = $3)
+    ORDER BY d.doc_date, d.id`, [from, to, sp.get("segment") ? segmentOf(sp.get("segment")) : ""]);
+  const rows = raw.map((r: any) => {
+    let cgst = Number(r.cgst || 0), sgst = Number(r.sgst || 0), igst = Number(r.igst || 0);
+    const total = Number(r.total_amount || 0);
+    const sub = r.subtotal != null ? Number(r.subtotal) : round2(total - Number(r.tax_amount || 0));
+    if (!cgst && !sgst && !igst) {
+      const tax = Number(r.tax_amount || 0) || (total && sub ? round2(total - sub) : 0);
+      if (tax > 0) {
+        const t = r.tax_type === "IGST" || r.tax_type === "CGST_SGST" ? r.tax_type : gstTaxType(settings, r.gstin, r.state);
+        if (t === "IGST") igst = round2(tax); else { cgst = round2(tax / 2); sgst = round2(tax - cgst); }
+      }
+    }
+    return { id: r.id, ref_no: r.ref_no, inv_no: r.doc_no || "", inv_date: r.doc_date, month: r.month, vendor: r.vendor || "", gstin: r.gstin || "",
+      status: r.status, segment: r.segment, subtotal: round2(sub), cgst, sgst, igst, total: total || round2(sub + cgst + sgst + igst) };
+  });
+  return json({ rows });
+});
+
 // ---------------------------------------------------------------- profit & material cost
 // What each sold piece used up, from the material per piece (product_bom), opened level by level
 // down to bought items. A bought item is valued at its latest purchase rate on or before the sale:

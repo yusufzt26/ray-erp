@@ -61,7 +61,7 @@ export function renderDash(view, d) {
         ${kpi("Sales this year (FY)", rs(d.salesFY), `${dmy(d.fyStart)} to today, before GST`, "", "#/sales-register")}
         ${kpi("To collect", rs(d.toCollect), overdue ? `${rs(overdue)} older than 60 days` : "nothing older than 60 days", overdue ? "warn" : "", "#/accounts")}
         ${kpi("To pay", rs(d.toPay), "to vendors", "", "#/accounts?tab=pay")}
-        ${kpi("Purchases this year", rs(d.purchFY), "before GST", "", "#/d/vendor_invoice")}
+        ${kpi("Purchases this year", rs(d.purchFY), "before GST", "", "#/purchase-register")}
         ${kpi("Stock alerts", short_.length, "items at zero or below", short_.length ? "warn" : "", "#/stock")}
         ${productionKpi(d.production)}
       </div>
@@ -95,9 +95,9 @@ export function renderDash(view, d) {
     const catName = (c) => (PRODUCT_CATEGORIES[c] ? `${c} - ${PRODUCT_CATEGORIES[c]}` : "Tools, fixtures & others");
     return `
       <div class="kpis">
-        ${kpi("Purchases this month", rs(d.purchThisMonth), "before GST", "", "#/d/vendor_invoice")}
+        ${kpi("Purchases this month", rs(d.purchThisMonth), "before GST", "", "#/purchase-register")}
         ${kpi("Bills this month", d.billsThisMonth, "", "", "#/d/vendor_invoice")}
-        ${kpi("Purchases this year (FY)", rs(d.purchFY), "before GST")}
+        ${kpi("Purchases this year (FY)", rs(d.purchFY), "before GST", "", "#/purchase-register")}
         ${kpi("To pay vendors", rs(d.toPay), "", d.toPay ? "info" : "", "#/accounts?tab=pay")}
       </div>
       <div class="dgrid">

@@ -77,7 +77,7 @@ function layout(body) {
     <a href="#/" class="${r === "#/" || r === "" ? "on" : ""}">🏠 Home</a>
     ${navGroup("Sales", "sales", can("sales_invoice") ? `<a href="#/invoices" class="${on("#/invoices")}">🧾 Sales Invoices</a>
       <a href="#/proforma" class="${on("#/proforma")}">📄 Proforma Invoices</a>` : "")}
-    ${navGroup("Purchase", "purchase", "")}
+    ${navGroup("Purchase", "purchase", can("vendor_invoice") ? `<a href="#/purchase-register" class="${on("#/purchase-register")}">📉 Purchase Register</a>` : "")}
     ${can("stock") || can("production") || can("sales_invoice") || can("accounts") || can("costing") ? '<div class="sec">Stock & Accounts</div>' : ""}
     ${can("stock") ? `<a href="#/stock" class="${on("#/stock")}">📊 Stock</a>` : ""}
     ${can("production") ? `<a href="#/production" class="${on("#/production")}">🏭 Production</a>` : ""}
@@ -1087,6 +1087,7 @@ async function routeInner() {
       if (p[1] === "product" && p[2]) return await costing.product(p[2]);
       return await costing.report();
     }
+    if (p[0] === "purchase-register") return can("vendor_invoice") ? await more.purchaseRegister() : pages.forbidden();
     if (p[0] === "sales-register") return can("sales_invoice") ? await more.salesRegister() : pages.forbidden();
     if (p[0] === "accounts" || p[0] === "payments") {
       if (!can("accounts")) return pages.forbidden();
