@@ -565,3 +565,6 @@ table.inv tr.pf-pay td { font-size: 11pt; background: #fff7d6; -webkit-print-col
   html[data-theme="dark"] .print-area { background: #fff; color: #000; }
   html[data-theme="dark"] .sheetpane .sheetprev, html[data-theme="dark"] .pdfpane .imgprev, html[data-theme="dark"] .pdfpane iframe { color-scheme: light; }
 }
+/* Profit & Material Cost */
+table.costtree tr.lvl1 td { background: rgba(27, 101, 166, .04); } table.costtree tr.lvl2 td, table.costtree tr.lvl3 td { background: rgba(27, 101, 166, .08); }
+.card h3 small { font-weight: normal; }
