@@ -13,6 +13,7 @@ import { proformaButton, proformaPages } from "./proforma.js";
 import { costingPages } from "./costing.js";
 import { DASHBOARDS, defaultDash, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
+import { startUpdateCheck } from "./update.js";
 import { bellHtml, forgetDevice, homeBanner, mountBell, startNotifications, stopNotifications, wireHomeBanner } from "./notify.js";
 
 // ------------------------------------------------------------------ helpers
@@ -64,6 +65,7 @@ function addInstallButton() {
 }
 window.addEventListener("appinstalled", () => { installPrompt = null; document.getElementById("install")?.remove(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+startUpdateCheck();
 
 // ------------------------------------------------------------------ layout
 function layout(body) {

@@ -568,3 +568,15 @@ table.inv tr.pf-pay td { font-size: 11pt; background: #fff7d6; -webkit-print-col
 /* Profit & Material Cost */
 table.costtree tr.lvl1 td { background: rgba(27, 101, 166, .04); } table.costtree tr.lvl2 td, table.costtree tr.lvl3 td { background: rgba(27, 101, 166, .08); }
 .card h3 small { font-weight: normal; }
+/* "Update available" box (update.js) */
+#update-box { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 16px; background: rgba(10, 22, 34, .55); animation: ub-fade .2s ease-out; }
+#update-box .ub-card { width: min(380px, 100%); background: #fff; border-radius: 14px; padding: 1.4rem 1.4rem 1rem; text-align: center; box-shadow: 0 20px 50px rgba(10, 22, 34, .35); }
+#update-box img { width: 64px; height: 64px; border-radius: 14px; }
+#update-box h2 { margin: .6rem 0 .3rem; font-size: 1.3rem; color: var(--brand); }
+#update-box p { margin: .3rem 0; color: var(--ink); line-height: 1.4; }
+#update-box .ub-note { color: var(--muted); font-size: .88rem; }
+#update-box .btn { display: block; width: 100%; margin: 1rem 0 .3rem; padding: .7rem; font-size: 1.05rem; }
+#update-box .ub-later { background: none; border: 0; color: var(--muted); cursor: pointer; padding: .4rem 1rem; font-size: .95rem; }
+@keyframes ub-fade { from { opacity: 0; } }
+@media screen { html[data-theme="dark"] #update-box .ub-card { background: var(--panel); border: 1px solid var(--line); } }
+@media print { #update-box { display: none; } }
