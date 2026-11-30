@@ -1616,6 +1616,46 @@ async function productionNow() {
   return null;
 }
 
+// ---------------------------------------------------------------- day brief (home page "Today" tab)
+/** One day's activity: count, value before / with GST and the two biggest parties per card. Cards follow the user's permissions. */
+route("GET", "/api/brief", async (c) => {
+  if (!c.user) fail(401, "Please log in.");
+  const asked = new URL(c.req.url).searchParams.get("date") || "";
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(asked) && !isNaN(Date.parse(asked)) ? asked : todayIso();
+  const may = (m: string) => (c.perms[m] || "none") !== "none";
+  const cards: any[] = [];
+  const pack = (rows: any[]) => {
+    const tot = (k: string) => Math.round(rows.reduce((t, r) => t + Number(r[k] || 0), 0) * 100) / 100;
+    const by: Record<string, number> = {};
+    for (const r of rows) by[r.party || "—"] = (by[r.party || "—"] || 0) + Number(r.v || 0);
+    const parties = Object.entries(by).sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ name, value }));
+    return { n: rows.length, taxable: tot("taxable"), total: tot("total"), qty: tot("qty"), top: parties.slice(0, 2), more: Math.max(0, parties.length - 2) };
+  };
+  const docs = (type: string) => q(`SELECT d.party_name AS party, COALESCE(d.subtotal, d.total_amount, 0) AS taxable, COALESCE(d.total_amount, d.subtotal, 0) AS total,
+      COALESCE(d.subtotal, d.total_amount, 0) AS v, (SELECT COALESCE(SUM(l.qty), 0) FROM document_lines l WHERE l.document_id = d.id) AS qty
+    FROM documents d WHERE d.doc_type = $1 AND COALESCE(d.status, '') <> 'Cancelled' AND COALESCE(d.doc_date, (d.created_at AT TIME ZONE 'Asia/Kolkata')::date) = $2`, [type, day]);
+  if (may("sales_invoice"))
+    cards.push({ key: "sales", ...pack(await q(`SELECT cu.name AS party, i.subtotal AS taxable, i.total, i.subtotal AS v,
+      (SELECT COALESCE(SUM(l.qty), 0) FROM invoice_lines l WHERE l.invoice_id = i.id) AS qty
+      FROM invoices i LEFT JOIN customers cu ON cu.id = i.customer_id WHERE i.status <> 'Cancelled' AND i.inv_date = $1`, [day])) });
+  if (may("vendor_invoice")) cards.push({ key: "purchases", ...pack(await docs("vendor_invoice")) });
+  if (may("accounts")) {
+    for (const [key, dir, tbl] of [["received", "in", "customers"], ["paid", "out", "vendors"]])
+      cards.push({ key, ...pack(await q(`SELECT x.name AS party, p.amount AS taxable, p.amount AS total, p.amount AS v FROM payments p
+        LEFT JOIN ${tbl} x ON x.id = p.party_id WHERE p.direction = $1 AND p.pay_date = $2`, [dir, day])) });
+  }
+  if (may("purchase_order")) cards.push({ key: "purchase_order", ...pack(await docs("purchase_order")) });
+  if (may("grn")) cards.push({ key: "grn", ...pack(await docs("grn")) });
+  if (may("quotation")) cards.push({ key: "quotation", ...pack(await docs("quotation")) });
+  if (may("customer_po")) cards.push({ key: "customer_po", ...pack(await docs("customer_po")) });
+  if (may("delivery_challan")) cards.push({ key: "delivery_challan", ...pack(await docs("delivery_challan")) });
+  if (may("production")) {
+    const rows = await q(`SELECT p.code || ' · ' || p.name AS party, g.qty, g.qty AS v FROM production_logs g JOIN products p ON p.id = g.product_id WHERE g.log_date = $1`, [day]);
+    cards.push({ key: "production", ...pack(rows) });
+  }
+  return json({ day, today: todayIso(), cards });
+});
+
 // ---------------------------------------------------------------- department dashboards
 const DASH_VIEWS: Record<string, string> = { admin: "", sales: "sales_invoice", purchase: "vendor_invoice", store: "stock", production: "production" };
 const todayIso = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); // India time

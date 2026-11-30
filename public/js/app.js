@@ -11,7 +11,7 @@ import { bankPages } from "./bank.js";
 import { planPages } from "./plan.js";
 import { proformaButton, proformaPages } from "./proforma.js";
 import { costingPages } from "./costing.js";
-import { DASHBOARDS, defaultDash, renderDash } from "./dash.js";
+import { DASHBOARDS, renderBrief, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
 import { startUpdateCheck } from "./update.js";
 import { bellHtml, forgetDevice, homeBanner, mountBell, startNotifications, stopNotifications, wireHomeBanner } from "./notify.js";
@@ -154,18 +154,38 @@ pages.dashboard = async () => {
     can("vendor_invoice", "edit") && ["#/d/vendor_invoice/upload", "⬆ Upload Vendor Invoice", "PDF, Excel or photo → auto-fill"],
     can("products", "edit") && ["#/m/products/new", "＋ New Product", "Item code is automatic"],
   ].filter(Boolean);
-  const views = Object.entries(DASHBOARDS).filter(([k, v]) => (k === "admin" ? S.user.role === "Admin" : can(v.perm, v.level || "view"))).map(([k]) => k);
-  const asked = new URLSearchParams(location.hash.split("?")[1] || "").get("view");
-  const view = views.includes(asked) ? asked : views.includes(defaultDash(S.user.role)) ? defaultDash(S.user.role) : views[0];
-  const d = view ? await api("GET", `/api/dash/${view}`) : null;
+  const views = Object.entries(DASHBOARDS).filter(([k, v]) => (k === "today" ? true : k === "admin" ? S.user.role === "Admin" : can(v.perm, v.level || "view"))).map(([k]) => k);
+  const sp = new URLSearchParams(location.hash.split("?")[1] || "");
+  const asked = sp.get("view");
+  const view = views.includes(asked) ? asked : "today";
+  const d = view === "today" ? await api("GET", "/api/brief?" + new URLSearchParams({ date: sp.get("date") || "" })) : await api("GET", `/api/dash/${view}`);
   layout(`
     <div class="head"><h1>Welcome, ${h(S.user.full_name)}</h1>
       ${views.length > 1 ? `<div class="tabs dtabs">${views.map((k) => `<a href="#/?view=${k}" class="${k === view ? "on" : ""}">${DASHBOARDS[k].icon} ${DASHBOARDS[k].label}</a>`).join("")}</div>` : ""}</div>
     ${S.defaultPw ? `<div class="flash error">You are using the default admin password. <a href="#/password">Change it now</a>.</div>` : ""}
     ${homeBanner()}
     <div class="quick slim">${quick.map(([href, t, s]) => `<a class="tile action" href="${href}"><b>${t}</b><span>${s}</span></a>`).join("")}</div>
-    ${d ? renderDash(view, d) : '<p class="muted">Use the menu on the left to get started.</p>'}`);
+    <div id="dashbody">${view === "today" ? renderBrief(d) : renderDash(view, d)}</div>`);
   wireHomeBanner();
+  if (view === "today") wireBrief();
+};
+
+/** Today / Yesterday / date picker on the brief: reload the cards in place. */
+function wireBrief() {
+  const show = async (day) => {
+    if (!day) return;
+    const box = $("#dashbody");
+    box.classList.add("loading");
+    try {
+      const d = await api("GET", "/api/brief?" + new URLSearchParams({ date: day }));
+      box.innerHTML = renderBrief(d);
+      history.replaceState(null, "", day === d.today ? "#/" : `#/?view=today&date=${d.day}`);
+      wireBrief();
+    } catch (err) { box.insertAdjacentHTML("afterbegin", errorBox([err.message])); }
+    box.classList.remove("loading");
+  };
+  $("#dashbody").querySelectorAll(".segbtn button").forEach((b) => (b.onclick = () => show(b.dataset.day)));
+  $("#brief-date").onchange = (e) => show(e.target.value);
 };
 
 pages.password = () => {

@@ -24,6 +24,7 @@ const partyTable = (rows, dir) => rows.length ? `<div class="scroll"><table clas
     <td class="num ${r.oldest > 60 ? "neg" : ""}">${r.oldest} days</td></tr>`).join("")}</table></div>` : '<p class="muted small">Nothing outstanding.</p>';
 
 export const DASHBOARDS = {
+  today: { label: "Today", icon: "📅" },
   admin: { label: "Overview", icon: "🏢" },
   sales: { label: "Sales", icon: "📈", perm: "sales_invoice" },
   purchase: { label: "Purchase", icon: "🛒", perm: "vendor_invoice" },
@@ -164,4 +165,45 @@ export function renderDash(view, d) {
       ${panel("Latest stock entries", d.recentMoves.length ? `<div class="scroll"><table class="grid mini"><tr><th>Date</th><th>Entry</th><th>Items</th></tr>
         ${d.recentMoves.map((r) => `<tr><td>${dmy(r.move_date)}</td><td>${h(r.kind || "Consumed")}</td><td class="small">${h(r.items)}</td></tr>`).join("")}</table></div>` : '<p class="muted small">No entries yet.</p>')}
     </div>`;
+}
+
+// ---------------------------------------------------------------- day brief ("Today" tab)
+const addDay = (iso, n) => { const t = new Date(iso + "T00:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const dayLink = (base, day) => `${base}${base.includes("?") ? "&" : "?"}period=custom&from=${day}&to=${day}`;
+
+/** What each card shows. note(c) is the grey line under the big figure. */
+const BRIEF = {
+  sales: { label: "Sales", tone: "c0", big: (c) => rs(c.taxable), note: (c) => `${plural(c.n, "invoice")} · before GST<br>With GST <b>${rs(c.total)}</b>`, href: (d) => dayLink("#/invoices", d) },
+  purchases: { label: "Purchases", tone: "c1", big: (c) => rs(c.taxable), note: (c) => `${plural(c.n, "bill")} booked · before GST<br>With GST <b>${rs(c.total)}</b>`, href: (d) => dayLink("#/d/vendor_invoice", d) },
+  received: { label: "Payment received", tone: "c2", big: (c) => rs(c.total), note: (c) => `${plural(c.n, "receipt")} from customers`, href: () => "#/accounts" },
+  paid: { label: "Payment made", tone: "c4", big: (c) => rs(c.total), note: (c) => `${plural(c.n, "payment")} to vendors`, href: () => "#/accounts?tab=pay" },
+  purchase_order: { label: "POs released", tone: "c1", big: (c) => c.n, note: (c) => `${rs(c.total)} value, with GST`, href: (d) => dayLink("#/d/purchase_order", d) },
+  grn: { label: "Material received", tone: "c3", big: (c) => plural(c.n, "GRN"), note: (c) => `${rs(c.total)} value, with GST · ${qty(c.qty)} qty`, href: (d) => dayLink("#/d/grn", d) },
+  quotation: { label: "Quotations sent", tone: "c0", big: (c) => c.n, note: (c) => `${rs(c.taxable)} value, before GST`, href: (d) => dayLink("#/d/quotation", d) },
+  customer_po: { label: "Sales orders", tone: "c0", big: (c) => c.n, note: (c) => `${rs(c.taxable)} value, before GST`, href: (d) => dayLink("#/d/customer_po", d) },
+  delivery_challan: { label: "Delivery challans", tone: "c3", big: (c) => c.n, note: (c) => `${qty(c.qty)} qty sent out`, href: (d) => dayLink("#/d/delivery_challan", d) },
+  production: { label: "Production made", tone: "c2", big: (c) => qty(c.qty), note: (c) => `${plural(c.n, "entry", "entries")} logged`, href: () => "#/production", money: false },
+};
+
+/** Header (Today / Yesterday / date) plus a grid of cards for the day. */
+export function renderBrief(b) {
+  const isToday = b.day === b.today, isYest = b.day === addDay(b.today, -1);
+  const title = isToday ? "Today's brief" : isYest ? "Yesterday's brief" : "Day brief";
+  const wd = WEEKDAY[new Date(b.day + "T00:00:00Z").getUTCDay()];
+  const card = (c) => {
+    const k = BRIEF[c.key];
+    const rows = c.top.map((t) => `<div class="br-row"><span>${h(t.name)}</span><b>${k.money === false ? qty(t.value) : rs(t.value)}</b></div>`).join("")
+      + (c.more ? `<div class="br-row muted"><span>+ ${c.more} more</span></div>` : "");
+    return `<a class="brief-card ${k.tone}${c.n ? "" : " zero"}" href="${k.href(b.day)}">
+      <span class="br-l">${h(k.label)}</span><b class="br-big">${k.big(c)}</b><small class="br-note">${k.note(c)}</small>
+      ${c.n ? `<div class="br-list">${rows}</div>` : `<div class="br-list"><div class="br-row muted"><span>Nothing on this day</span></div></div>`}</a>`;
+  };
+  return `<section class="brief">
+    <div class="brief-head"><h2>${title} <small>${wd} ${dmy(b.day)}</small></h2>
+      <div class="brief-pick"><div class="segbtn"><button type="button" data-day="${b.today}" class="${isToday ? "on" : ""}">Today</button><button type="button" data-day="${addDay(b.today, -1)}" class="${isYest ? "on" : ""}">Yesterday</button></div>
+        <input type="date" id="brief-date" value="${b.day}" max="${b.today}" aria-label="Pick a day"></div></div>
+    ${b.cards.length ? `<div class="brief-grid">${b.cards.map(card).join("")}</div>` : '<p class="muted">Nothing for your role to show here.</p>'}
+  </section>`;
 }

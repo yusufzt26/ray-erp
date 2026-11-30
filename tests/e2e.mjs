@@ -43,7 +43,7 @@ const rep = await p.textContent("#report");
 ok(rep.includes("RM-00001") && rep.includes("BO-00001") && /2\s*added/.test(rep), "CSV import");
 // importing again without codes updates the same items (matched by material code or same name), never adds twice
 writeFileSync(join(dir, "p2.csv"), "Code,Product Name,Customer Material Code / Part No,Category,Unit (UOM),Purchase Rate,Active\n,PA12 Tube 8x10 Black,,RM,MTR,23,\n,Nylon Fuel Line Assy 8x10 L=450 rev B,SAC-FL-0812,FG,NOS,,\n,Old Part Nobody Has,,FG,NOS,,No\n");
-await p.goto(U + "/#/"); await p.waitForSelector(".kpis");
+await p.goto(U + "/#/"); await p.waitForSelector(".brief");
 await p.goto(U + "/#/m/products/import"); await p.waitForSelector("input[type=file]");
 await p.setInputFiles("input[type=file]", join(dir, "p2.csv")); await p.click("#f button");
 await p.waitForSelector("text=Import result");
@@ -76,7 +76,7 @@ ok(body.includes("New customer CUS-0001") && body.includes("FG-00002"), "saved w
 // the same PO as Excel and as a scanned photo: read into the form (not saved)
 const cpoUrl = p.url();
 for (const [f, label] of [["sample_customer_po.xlsx", "Read from Excel"], ["sample_customer_po_scan.jpg", "by text recognition"]]) {
-  await p.goto(U + "/#/"); await p.waitForSelector(".kpis");
+  await p.goto(U + "/#/"); await p.waitForSelector(".brief");
   await p.goto(U + "/#/d/customer_po/upload"); await p.waitForSelector("#drop");
   await p.setInputFiles("#file", sample(f));
   await p.waitForSelector(`.detect:has-text("${label}")`, { timeout: 90000 });
@@ -228,6 +228,15 @@ ok((await p.evaluate(() => location.hash)) === "#/production", "old log link ope
 await p.goto(U + "/#/?view=admin"); await p.waitForSelector("text=Production this week");
 ok((await p.textContent(".kpis")).includes("42% done"), "dashboard card shows production this week (105 of 250)");
 await p.screenshot({ path: join(SHOTS, "plan_dash.png") });
+{ // home "Today" tab: day brief with Today / Yesterday / a picked day
+  await p.goto(U + "/#/"); await p.waitForSelector(".brief");
+  const t = await p.textContent(".brief");
+  ok(t.includes("Today's brief") && t.includes("Production made") && t.includes("Sales") && t.includes("Payment received"), "home opens on today's brief");
+  await p.click(".segbtn button:has-text('Yesterday')"); await p.waitForSelector("text=Yesterday's brief");
+  ok(/date=\d{4}-\d{2}-\d{2}/.test(p.url()), "yesterday keeps its date in the link");
+  const b = await p.evaluate(async () => (await fetch("/api/brief?date=2026-11-01")).json());
+  ok(b.day === "2026-11-01" && b.cards.length === 10 && b.cards[0].key === "sales", "brief for a picked day: 10 cards for admin");
+}
 await p.goto(U + "/#/?view=production"); await p.waitForSelector("text=Made per day, last 14 days");
 const pd = await p.textContent("main");
 ok(pd.includes("Made today") && pd.includes("Plan vs done, this week (42%)") && pd.includes("Late rows"), "production dashboard: today, plan vs done, late rows");
@@ -345,7 +354,7 @@ ok(await statusOf("customer_po", soId) === "Completed", "sales order completed")
 }
 const led = await getJ("/api/stock/item/1");
 ok(led.rows.filter((r) => /Dispatched/.test(r.kind) && ["DC-00001", "R/26-007"].includes(r.ref)).length === 2 && !led.rows.some((r) => r.ref === "R/26-006"), "stock counts challan, not its invoice again");
-await p.goto(U + "/#/"); await p.waitForSelector(".kpis"); await p.goto(U + "/#/d/quotation/" + (soId - 1) + "/print"); await p.waitForSelector(".inv-page");
+await p.goto(U + "/#/"); await p.waitForSelector(".brief"); await p.goto(U + "/#/d/quotation/" + (soId - 1) + "/print"); await p.waitForSelector(".inv-page");
 await p.screenshot({ path: join(SHOTS, "quotation_print.png"), fullPage: true });
 ok((await p.textContent(".inv-page")).includes("One Thousand One Hundred and Eighty"), "quotation prints with amount in words");
 ok((await p.textContent(".inv-page")).includes("Delivery in : 10 days"), "quotation prints delivery in days");
