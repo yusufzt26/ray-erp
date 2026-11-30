@@ -42,8 +42,9 @@ export function proformaPages(ctx) {
     const qs = sp.get("q") || "", per = sp.get("period") || "", pfrom = sp.get("from") || "", pto = sp.get("to") || "";
     const { rows } = await api("GET", "/api/proforma?" + new URLSearchParams({ q: qs, period: per, from: pfrom, to: pto }));
     layout(`
-      <div class="head"><h1>Proforma Invoices <small>(${rows.length})</small></h1></div>
-      <p class="muted small">To make one, open a quotation, sales order or sales invoice and press <b>📄 Make Proforma Invoice</b>.</p>
+      <div class="head"><h1>Proforma Invoices <small>(${rows.length})</small></h1>
+        <div class="actions">${can("sales_invoice", "edit") ? '<a class="btn primary" href="#/proforma/new">＋ New Proforma Invoice</a>' : ""}</div></div>
+      <p class="muted small">Press <b>＋ New Proforma Invoice</b> and pick the quotation, sales order or sales invoice to fetch it from, or press <b>📄 Make Proforma Invoice</b> on that document.</p>
       <form class="filters" id="flt"><input name="q" value="${h(qs)}" placeholder="Search PI no, customer, PO no or order…">
         ${periodFilter(per, pfrom, pto)}<button class="btn">Search</button></form>
       <div class="scroll"><table class="grid">
@@ -57,8 +58,41 @@ export function proformaPages(ctx) {
     $("#flt").onsubmit = (e) => { e.preventDefault(); location.hash = "#/proforma?" + new URLSearchParams(new FormData(e.target)); };
   }
 
+  // New proforma without a document yet: pick the quotation, sales order or sales invoice to fetch it from.
+  async function pick() {
+    if (!can("sales_invoice", "edit")) return ctx.forbidden();
+    const sp = new URLSearchParams(location.hash.split("?")[1] || "");
+    let type = SRC_LABEL[sp.get("type")] ? sp.get("type") : "customer_po";
+    layout(`
+      <div class="head"><h1>New Proforma Invoice</h1><div class="actions"><a class="btn" href="#/proforma">← Back to list</a></div></div>
+      <div class="card" id="pick">
+        <h2>Fetch from</h2>
+        <div class="form-grid">
+          <label>Document<select id="pk_type">${Object.entries(SRC_LABEL).map(([k, v]) => `<option value="${k}" ${k === type ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+          <label>Search<input id="pk_q" placeholder="Number, customer or customer PO no…" autocomplete="off"></label>
+        </div>
+        <p class="muted small">Click a row to fetch its items, total and the money already received.</p>
+        <div class="scroll"><table class="grid" id="pk_list"></table></div>
+      </div>`);
+    let seq = 0;
+    const load = async () => {
+      const my = ++seq;
+      const { rows } = await api("GET", `/api/proforma/sources/${type}?` + new URLSearchParams({ q: $("#pk_q").value.trim() }));
+      if (my !== seq || !$("#pk_list")) return;
+      $("#pk_list").innerHTML = `<tr><th></th><th>${h(SRC_LABEL[type])}</th><th>Date</th><th>Customer</th>${type === "quotation" ? "" : "<th>Customer PO</th>"}<th class="num">Total</th><th>Status</th></tr>
+        ${rows.map((r) => `<tr class="click pk-row" data-href="#/proforma/new?from=${type}&id=${r.id}"><td><a class="btn small primary" href="#/proforma/new?from=${type}&id=${r.id}">Fetch →</a></td><td><b>${h(r.ref)}</b></td><td>${dmy(r.day)}</td><td>${h(r.party)}</td>
+          ${type === "quotation" ? "" : `<td>${h(r.no)}</td>`}<td class="num">${money(r.total)}</td><td><span class="pill">${h(r.status)}</span></td></tr>`).join("")
+          || `<tr><td colspan="7" class="muted">No ${h(SRC_LABEL[type].toLowerCase())} found.</td></tr>`}`;
+    };
+    $("#pk_type").onchange = () => { type = $("#pk_type").value; history.replaceState(null, "", `#/proforma/new?type=${type}`); load(); };
+    let t;
+    $("#pk_q").oninput = () => { clearTimeout(t); t = setTimeout(load, 250); };
+    await load();
+  }
+
   async function form(id) {
     const isNew = id === "new";
+    if (isNew && !new URLSearchParams(location.hash.split("?")[1] || "").get("from")) return pick();
     if (!can("sales_invoice", isNew ? "edit" : "view")) return ctx.forbidden();
     let pf;
     if (isNew) {

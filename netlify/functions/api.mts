@@ -2808,6 +2808,25 @@ route("GET", "/api/proforma", async (c) => {
   return json({ rows: await q(sql + " ORDER BY pi_date DESC, id DESC LIMIT 1000", params) });
 });
 
+// Documents a new proforma can be fetched from, newest first (for the picker on the proforma list).
+route("GET", "/api/proforma/sources/:type", async (c) => {
+  require(c, "sales_invoice", "edit");
+  const type = c.params.type;
+  if (!PF_SOURCES[type]) fail(404, "Unknown document type");
+  const qs = str(new URL(c.req.url).searchParams.get("q"));
+  const like = qs ? `%${qs}%` : null;
+  const rows = type === "invoice"
+    ? await q(`SELECT i.id, i.inv_no AS ref, i.po_no AS no, COALESCE(cu.name, split_part(i.bill_to, E'\n', 1)) AS party, to_char(i.inv_date, 'YYYY-MM-DD') AS day,
+        i.total, i.status FROM invoices i LEFT JOIN customers cu ON cu.id = i.customer_id
+        WHERE i.status <> 'Cancelled' AND ($1::text IS NULL OR i.inv_no ILIKE $1 OR i.po_no ILIKE $1 OR cu.name ILIKE $1)
+        ORDER BY i.inv_date DESC, i.id DESC LIMIT 200`, [like])
+    : await q(`SELECT id, ref_no AS ref, CASE WHEN doc_type = 'customer_po' THEN doc_no END AS no, party_name AS party,
+        to_char(COALESCE(doc_date, created_at::date), 'YYYY-MM-DD') AS day, total_amount AS total, status FROM documents
+        WHERE doc_type = $1 AND status NOT IN ('Cancelled', 'Lost') AND ($2::text IS NULL OR ref_no ILIKE $2 OR doc_no ILIKE $2 OR party_name ILIKE $2)
+        ORDER BY COALESCE(doc_date, created_at::date) DESC, id DESC LIMIT 200`, [type, like]);
+  return json({ rows });
+});
+
 route("GET", "/api/proforma/new/:type/:id", async (c) => {
   require(c, "sales_invoice", "edit");
   const draft = await proformaDraft(c.params.type, Number(c.params.id));

@@ -818,6 +818,10 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
   ok(txt.includes("PROFORMA INVOICE") && txt.includes("8,260.00") && txt.includes("Less : already received") && txt.includes("not a tax invoice"), "proforma print");
   await p.goto(U + "/#/proforma"); await p.waitForSelector("table.grid");
   ok((await p.textContent("table.grid")).includes(bal.pi_no), "proforma list");
+  await p.click("text=New Proforma Invoice"); await p.waitForSelector("#pick");
+  await p.fill("#pk_q", "PF-TEST-1"); await p.waitForTimeout(600);
+  await p.click("#pk_list .pk-row >> nth=0"); await p.waitForSelector("#pf");
+  ok((await p.textContent("#due")).includes("8,260.00"), "new proforma from the list: pick a sales order and fetch it");
 }
 await p.goto(U + "/#/users/new"); await p.waitForSelector("[name=username]");
 await p.fill("[name=username]", "priya.accounts"); await p.fill("[name=full_name]", "Priya"); await p.selectOption("[name=role]", "Accounts");
