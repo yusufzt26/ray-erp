@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/copy-vendor.mjs",
+    "build": "node scripts/copy-vendor.mjs && node scripts/stamp-version.mjs",
     "test": "node --test tests/"
   },
   "dependencies": {
