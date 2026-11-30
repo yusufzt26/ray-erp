@@ -3,3 +3,5 @@ public/vendor/
 .netlify/
 .env
 test-results/
+public/version.json
+public/build-id.js

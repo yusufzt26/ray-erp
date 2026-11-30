@@ -9,9 +9,11 @@ import { attachSuggest } from "./suggest.js";
 import { saveWorkbook } from "./download.js";
 import { bankPages } from "./bank.js";
 import { planPages } from "./plan.js";
+import { proformaButton, proformaPages } from "./proforma.js";
 import { costingPages } from "./costing.js";
 import { DASHBOARDS, defaultDash, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
+import { startUpdateCheck } from "./update.js";
 import { bellHtml, forgetDevice, homeBanner, mountBell, startNotifications, stopNotifications, wireHomeBanner } from "./notify.js";
 
 // ------------------------------------------------------------------ helpers
@@ -63,6 +65,7 @@ function addInstallButton() {
 }
 window.addEventListener("appinstalled", () => { installPrompt = null; document.getElementById("install")?.remove(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+startUpdateCheck();
 
 // ------------------------------------------------------------------ layout
 function layout(body) {
@@ -74,7 +77,8 @@ function layout(body) {
   };
   const side = `
     <a href="#/" class="${r === "#/" || r === "" ? "on" : ""}">🏠 Home</a>
-    ${navGroup("Sales", "sales", can("sales_invoice") ? `<a href="#/invoices" class="${on("#/invoices")}">🧾 Sales Invoices</a>` : "")}
+    ${navGroup("Sales", "sales", can("sales_invoice") ? `<a href="#/invoices" class="${on("#/invoices")}">🧾 Sales Invoices</a>
+      <a href="#/proforma" class="${on("#/proforma")}">📄 Proforma Invoices</a>` : "")}
     ${navGroup("Purchase", "purchase", "")}
     ${can("stock") || can("production") || can("sales_invoice") || can("accounts") || can("costing") ? '<div class="sec">Stock & Accounts</div>' : ""}
     ${can("stock") ? `<a href="#/stock" class="${on("#/stock")}">📊 Stock</a>` : ""}
@@ -867,6 +871,7 @@ function convertButtons(type, doc) {
     if (t === "invoice") { if (can("sales_invoice", "edit")) out.push(`<a class="btn primary" href="#/invoices/new?from=${doc.id}">🧾 Make Invoice</a>`); }
     else if (can(t, "edit")) out.push(`<a class="btn primary" href="#/d/${t}/new?from=${doc.id}">${DOC_TYPES[t].icon} Make ${h(DOC_TYPES[t].singular)}</a>`);
   }
+  if ((type === "quotation" || type === "customer_po") && can("sales_invoice", "edit")) out.push(proformaButton(type, doc.id));
   if ((type === "customer_po" || type === "purchase_order") && can("accounts", "edit") && doc.party_id)
     out.push(`<a class="btn" href="#/payments/new?dir=${type === "customer_po" ? "in" : "out"}&party=${doc.party_id}&order=${doc.id}">💰 Record advance</a>`);
   if (type === "vendor_invoice" && can("accounts", "edit") && doc.party_id)
@@ -998,6 +1003,7 @@ const more = morePages({ api, layout, can, flash, $, $$, errorBox, busy, get S()
 const costing = costingPages({ api, layout, $ });
 const bank = bankPages({ api, layout, can, flash, $, $$, errorBox, busy });
 const plan = planPages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden(), bomCard: (p, ed) => more.bomCard(p, ed) });
+const pf = proformaPages({ api, layout, can, flash, $, $$, errorBox, busy, route, get S() { return S; }, forbidden: () => pages.forbidden() });
 const inv = invoicePages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
 
 // ------------------------------------------------------------------ router
@@ -1047,6 +1053,12 @@ async function routeInner() {
       if (p[1] === "new") return await inv.form(null);
       if (p[2] === "print") return await inv.print(p[1]);
       return await inv.form(p[1]);
+    }
+    if (p[0] === "proforma") {
+      if (!can("sales_invoice")) return pages.forbidden();
+      if (!p[1]) return await pf.list();
+      if (p[2] === "print") return await pf.print(p[1]);
+      return await pf.form(p[1]);
     }
     if (p[0] === "stock") {
       if (!can("stock")) return pages.forbidden();
