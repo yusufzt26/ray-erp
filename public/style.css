@@ -506,6 +506,19 @@ p.small { font-size: .8rem; margin: .3rem 0 0; }
 @media (max-width: 760px) { .top { gap: .55rem; padding-left: .75rem; padding-right: .6rem; } .brand { white-space: nowrap; } .bell { padding: .3rem .3rem; } }
 
 /* Night colours apply on screen only: printing, Save as PDF and the document previews stay black on white. */
+/* Proforma invoice: what to ask the customer for */
+.pf-ask .pf-kind { display: flex; align-items: center; gap: .45rem; padding: .4rem .6rem; margin: .25rem 0; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.pf-ask .pf-kind.on { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, transparent); }
+.pf-ask .pf-kind input[type=radio] { width: auto; margin: 0; }
+.pf-ask .pct { display: inline-flex; align-items: center; gap: .25rem; }
+.pf-ask .pct input { width: 4.5rem; }
+.pf-ask .pf-other { width: 9rem; }
+.pf-ask .pf-terms { display: block; margin: -.1rem 0 .3rem 2rem; }
+.pf-ask .pf-due { margin-top: .6rem; font-size: 1.1rem; }
+.pf-ask .pf-due b { color: var(--brand); font-size: 1.3rem; }
+.pf-sum { margin: .6rem 0 .3rem auto; }
+table.inv tr.pf-pay td { font-size: 11pt; background: #fff7d6; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
 @media screen {
   html[data-theme="dark"] {
     color-scheme: dark;
@@ -571,3 +584,18 @@ p.small { font-size: .8rem; margin: .3rem 0 0; }
   html[data-theme="dark"] .print-area { background: #fff; color: #000; }
   html[data-theme="dark"] .sheetpane .sheetprev, html[data-theme="dark"] .pdfpane .imgprev, html[data-theme="dark"] .pdfpane iframe { color-scheme: light; }
 }
+/* Profit & Material Cost */
+table.costtree tr.lvl1 td { background: rgba(27, 101, 166, .04); } table.costtree tr.lvl2 td, table.costtree tr.lvl3 td { background: rgba(27, 101, 166, .08); }
+.card h3 small { font-weight: normal; }
+/* "Update available" box (update.js) */
+#update-box { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 16px; background: rgba(10, 22, 34, .55); animation: ub-fade .2s ease-out; }
+#update-box .ub-card { width: min(380px, 100%); background: #fff; border-radius: 14px; padding: 1.4rem 1.4rem 1rem; text-align: center; box-shadow: 0 20px 50px rgba(10, 22, 34, .35); }
+#update-box img { width: 64px; height: 64px; border-radius: 14px; }
+#update-box h2 { margin: .6rem 0 .3rem; font-size: 1.3rem; color: var(--brand); }
+#update-box p { margin: .3rem 0; color: var(--ink); line-height: 1.4; }
+#update-box .ub-note { color: var(--muted); font-size: .88rem; }
+#update-box .btn { display: block; width: 100%; margin: 1rem 0 .3rem; padding: .7rem; font-size: 1.05rem; }
+#update-box .ub-later { background: none; border: 0; color: var(--muted); cursor: pointer; padding: .4rem 1rem; font-size: .95rem; }
+@keyframes ub-fade { from { opacity: 0; } }
+@media screen { html[data-theme="dark"] #update-box .ub-card { background: var(--panel); border: 1px solid var(--line); } }
+@media print { #update-box { display: none; } }

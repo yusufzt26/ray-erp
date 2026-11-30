@@ -824,6 +824,32 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
   await p.goto(U + `/#/d/customer_po/${soNew.id}/print`); await p.waitForSelector("tr.item.sub");
   ok((await p.textContent("table.inv")).includes("Customer supplied sleeve"), "printed sales order lists the parts");
 }
+// Proforma invoice: advance as per the payment terms, or the balance after the advance received
+{
+  const call = (m, u, bd) => p.evaluate(async ([m, u, bd]) => { const r = await fetch(u, { method: m, headers: { "content-type": "application/json", "x-requested-with": "ray-erp" }, body: bd ? JSON.stringify(bd) : undefined }); return { ok: r.ok, ...(await r.json()) }; }, [m, u, bd]);
+  const c = await call("POST", "/api/m/customers", { name: "Proforma Test Motors", state: "Maharashtra", payment_terms: "30% advance, balance against delivery", active: 1 });
+  const cid = c.row?.id ?? c.id;
+  const so = await call("POST", "/api/d/customer_po/save", { party_id: cid, doc_no: "PF-TEST-1", lines: [{ description: "Pipe", qty: 10, rate: 1000, gst_rate: 18 }] });
+  let d = await call("GET", `/api/proforma/new/customer_po/${so.id}`);
+  ok(d.total === 11800 && d.advance_pct === 30 && d.kind === "advance" && d.received === 0, "proforma draft: total, 30% from customer terms");
+  const a = await call("POST", "/api/proforma/save", { source_type: "customer_po", source_id: so.id, kind: "advance", advance_pct: 30 });
+  ok(a.ok && /^PI\/\d\d-\d{3}$/.test(a.pi_no) && (await call("GET", `/api/proforma/${a.id}`)).pf.amount_due === 3540, "advance proforma asks 30% = 3540");
+  await call("POST", "/api/payments", { direction: "in", party_id: cid, pay_date: "2026-11-20", amount: 3540, mode: "NEFT", order_id: so.id });
+  d = await call("GET", `/api/proforma/new/customer_po/${so.id}`);
+  ok(d.received === 3540 && d.kind === "balance" && d.earlier.length === 1, "after the advance, balance is suggested");
+  const bal = await call("POST", "/api/proforma/save", { source_type: "customer_po", source_id: so.id, kind: "balance" });
+  ok((await call("GET", `/api/proforma/${bal.id}`)).pf.amount_due === 8260, "balance proforma asks 11800 - 3540 = 8260");
+  await p.goto(U + `/#/d/customer_po/${so.id}`); await p.waitForSelector("text=Make Proforma Invoice");
+  await p.click("text=Make Proforma Invoice"); await p.waitForSelector("#pf");
+  ok((await p.textContent("#due")).includes("8,260.00"), "proforma page shows the balance due");
+  await p.check("input[name=kind][value=advance]"); await p.waitForTimeout(100);
+  ok((await p.textContent("#due")).includes("0.00"), "advance already received: nothing more to ask");
+  await p.goto(U + `/#/proforma/${bal.id}/print`); await p.waitForSelector(".print-area");
+  const txt = await p.textContent(".print-area");
+  ok(txt.includes("PROFORMA INVOICE") && txt.includes("8,260.00") && txt.includes("Less : already received") && txt.includes("not a tax invoice"), "proforma print");
+  await p.goto(U + "/#/proforma"); await p.waitForSelector("table.grid");
+  ok((await p.textContent("table.grid")).includes(bal.pi_no), "proforma list");
+}
 await p.goto(U + "/#/users/new"); await p.waitForSelector("[name=username]");
 await p.fill("[name=username]", "priya.accounts"); await p.fill("[name=full_name]", "Priya"); await p.selectOption("[name=role]", "Accounts");
 await p.fill("[name=password]", "secret2"); await p.click("button.primary"); await p.waitForSelector("text=User saved");
@@ -845,6 +871,16 @@ await p.evaluate(() => localStorage.clear()); await p.reload(); await p.waitForS
 ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", "night mode remembered on another device");
 await p.click("#theme-btn"); await p.waitForTimeout(400);
 ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light", "back to day mode");
+// Profit & Material Cost: FG-00001 uses 0.45 MTR of RM-00001 per piece, so its cost follows the tube's purchase rate
+{
+  const d = await p.evaluate(async () => (await fetch("/api/reports/costing")).json());
+  const fg = d.products.find((r) => r.code === "FG-00001");
+  const rm = d.materials.find((m) => m.code === "RM-00001");
+  ok(fg && fg.cost > 0 && rm && Math.abs(rm.qty - fg.qty * 0.45) < 1e-6 && Math.abs(fg.cost - rm.value) < 0.01, "profit report costs sold items from material per piece");
+  await p.goto(U + "/#/costing?from=2000-01-01"); await p.waitForSelector("tr[data-href^='#/costing/invoice/']");
+  await p.click("tr[data-href^='#/costing/invoice/'] td:nth-child(2)"); await p.waitForSelector("text=Material and parts used for this invoice");
+  ok(true, "profit report opens an invoice breakdown");
+}
 ok(errors.length === 0, "no page errors " + errors.join(" | "));
 await b.close();
 console.log(failed ? `${failed} FAILED` : "ALL PASSED");

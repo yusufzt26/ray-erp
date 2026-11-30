@@ -52,6 +52,7 @@ import { linkOldPanel, linksPanel } from "./links.js";
 import { fitPages, pdfName } from "./printfit.js";
 import { saveSheets } from "./download.js";
 import { payStatus } from "./links.js";
+import { proformaButton } from "./proforma.js";
 import { gstStateCode, gstTaxType, gstTotals, periodFilter, segmentChoice, segmentFilter, segmentPill } from "./fields.js";
 
 // ---------------------------------------------------------------- pages
@@ -132,6 +133,7 @@ export function invoicePages(ctx) {
     layout(`
       <div class="head"><h1>${id ? `Invoice <span class="code">${h(inv.inv_no)}</span>` : `New Sales Invoice <span class="code" id="next_no"></span>`}</h1>
         <div class="actions">${id ? `<a class="btn primary" href="#/invoices/${id}/print">🖨 Print</a>` : ""}
+          ${id && inv.status !== "Cancelled" && can("sales_invoice", "edit") ? proformaButton("invoice", id) : ""}
           ${id && inv.status !== "Cancelled" ? `<a class="btn" href="#/eway/invoice/${id}">🚛 E-way bill${inv.eway?.ewb_no ? " ✓" : ""}</a>` : ""}
           ${id && can("accounts", "edit") && inv.status !== "Cancelled" ? `<a class="btn" href="#/payments/new?dir=in&party=${inv.customer_id}&bill=${id}&ref=${encodeURIComponent(inv.inv_no)}">💰 Record payment</a>` : ""}<a class="btn" href="#/invoices">← Back</a></div></div>
       <div id="paystat"></div>

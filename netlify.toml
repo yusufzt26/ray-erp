@@ -10,3 +10,13 @@
   for = "/sw.js"
   [headers.values]
     Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/version.json"
+  [headers.values]
+    Cache-Control = "no-store"
+
+[[headers]]
+  for = "/build-id.js"
+  [headers.values]
+    Cache-Control = "no-cache"
