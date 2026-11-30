@@ -26,6 +26,7 @@ const COLUMN_KEYS = {
   uom: ["uom", "unit", "u.o.m", "per"],
   rate: ["rate", "unit price", "price", "basic rate", "unit rate"],
   amount: ["amount", "value", "total", "net amount", "taxable value", "basic amount", "line total"],
+  level: ["level", "bom level", "sub item", "line type"],
 };
 
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
@@ -158,7 +159,19 @@ function linesFromLayout(rows) {
       cols[idx] = cols[idx] ? cols[idx] + " " + c.text : c.text;
     }
     const line = rowToLine((f) => (f in header.map ? cols[header.map[f]] : null));
-    if (line) out.push(line);
+    if (line) {
+      // Part of the finished good above it: "1.1" / "a)" serial, a "-", "•" or "↳" in front, a Level column
+      // saying sub / child / 2, or a row with a quantity but no rate and no amount under a priced row.
+      const used = new Set(Object.values(header.map));
+      const sr = used.has(0) ? "" : String(cols[0] || "").trim();
+      const lvl = "level" in header.map ? String(cols[header.map.level] || "").trim() : "";
+      const mark = /^[-–•*↳>]+\s*/.exec(line.description);
+      if (mark) line.description = line.description.slice(mark[0].length);
+      const prev = out.filter((l) => !l.sub).pop();
+      line.sub = !!prev && (!!mark || /^\d+\.\d+$/.test(sr) || /^[a-z][.)]$/i.test(sr) || /^(sub|child|part|component|2|\.+\d)/i.test(lvl)
+        || (!/^(main|fg|parent|1)$/i.test(lvl) && line.rate === null && line.amount === null && prev.amount !== null && prev.amount !== undefined));
+      out.push(line);
+    }
     else if (/\b(grand total|total invoice|amount in words|terms)\b/i.test(row.text)) header = null;
   }
   return out;
@@ -261,6 +274,23 @@ function itemsToRows(items) {
   });
 }
 
+/** Rows marked as parts go under the finished good above them, as quantity per piece of it.
+ *  A part quantity that is a whole multiple of the finished good's (and not smaller) is taken as the
+ *  quantity for the whole order and divided back to per piece. */
+function nestParts(items) {
+  const out = [];
+  for (const l of items) {
+    const { sub, ...line } = l;
+    const parent = out[out.length - 1];
+    if (!sub || !parent) { out.push(line); continue; }
+    let per = line.qty;
+    const fg = Number(parent.qty) || 0;
+    if (fg > 1 && per >= fg && Math.abs(per / fg - Math.round(per / fg)) < 1e-6) per = Math.round((per / fg) * 1e6) / 1e6;
+    (parent.parts ||= []).push({ part_no: line.party_part_no, description: line.description, qty_per: per, uom: line.uom });
+  }
+  return out;
+}
+
 /** Header fields and item lines from rows of cells (from a PDF, a spreadsheet or OCR). */
 function analyse(allRows, firstPage, docType, ownGstin, ocr = false) {
   const lines = allRows.map((r) => r.text.replace(/\s{2,}/g, "  "));
@@ -274,6 +304,7 @@ function analyse(allRows, firstPage, docType, ownGstin, ocr = false) {
   let items = linesFromLayout(allRows);
   if (!items.length) items = linesFromText(flat);
   if (ocr) { const loose = linesFromLoose(flat); if (loose.length > items.length) items = loose; }
+  items = nestParts(items);
   const hasDelivery = /delivery\s*date|due\s*date|required\s*by|schedule\s*date/i.test(text);
 
   return {
@@ -477,4 +508,4 @@ export async function readScannedPdf(arrayBuffer, docType, ownGstin = "", onProg
   return fixOcr(analyse(allRows, firstPage, docType, ownGstin, true));
 }
 
-export const _test = { parseDate, linesFromText, linesFromLoose, mapHeader, itemsToRows, linesFromLayout };
+export const _test = { nestParts, parseDate, linesFromText, linesFromLoose, mapHeader, itemsToRows, linesFromLayout };

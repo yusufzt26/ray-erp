@@ -556,8 +556,12 @@ pages.docUpload = (type) => {
       say("Uploading and matching…");
       const [{ key }, match] = await Promise.all([
         api("POST", `/api/pdf/${type}?ext=${ext}`, new Blob([await blob.arrayBuffer()], { type: blob.type || "application/octet-stream" }), true),
-        api("POST", `/api/d/${type}/match`, { text: ex.text, party_gstin: ex.party_gstin, party_name: ex.party_name, lines: ex.lines }),
+        api("POST", `/api/d/${type}/match`, { text: ex.text, party_gstin: ex.party_gstin, party_name: ex.party_name,
+          lines: [...ex.lines, ...ex.lines.flatMap((l) => (l.parts || []).map((x) => ({ party_part_no: x.part_no, description: x.description })))] }),
       ]);
+      // Parts under a finished good were matched after the main lines: give each one its item.
+      let at = ex.lines.length;
+      ex.lines.forEach((l) => (l.parts || []).forEach((x) => { x.product_id = match.productIds[at++] || null; }));
       const doc = {
         doc_no: ex.doc_no || "", doc_date: ex.doc_date || "", delivery_date: ex.delivery_date || "",
         party_id: match.party?.id || null, party_name: match.party?.name || ex.party_name,
@@ -578,14 +582,43 @@ pages.docUpload = (type) => {
   }
 };
 
+/** One part / sub-item of a finished good on a sales order (quantity per 1 piece of it). */
+function partRow(x, products) {
+  return `<tr class="pt">
+    <td class="pn"></td>
+    <td><select name="pt_item" class="prod"><option value="">— not linked —</option>
+      ${products.map((p) => `<option value="${p.id}" ${Number(x.product_id) === p.id ? "selected" : ""}>${h(p.code)} · ${h(p.name)}</option>`).join("")}</select></td>
+    <td><input name="pt_part" value="${h(x.part_no)}" placeholder="Part no"></td>
+    <td><input name="pt_desc" value="${h(x.description)}" placeholder="Description"></td>
+    <td><input name="pt_qty" value="${numStr(x.qty_per)}" inputmode="decimal" title="Quantity for 1 piece of the finished good"></td>
+    <td><input name="pt_uom" value="${h(x.uom)}"></td>
+    <td class="num pt_total"></td>
+    <td class="nw"><button type="button" class="up" title="Not a part: make it a main line of the order">↑</button><button type="button" class="rmpt" title="Remove part">✕</button></td></tr>`;
+}
+
+/** Panel under a sales order line: the parts that make up that finished good. */
+function partsRow(l, products) {
+  const parts = Array.isArray(l.parts) ? l.parts : [];
+  return `<tr class="partsrow" hidden><td></td><td colspan="11"><div class="partsbox">
+    <div class="ptitle"><b>🧩 Parts / sub-items in 1 piece of this item</b> <small class="muted">Total = qty per piece × order qty. Read from the customer PO, or add them here.</small></div>
+    <div class="scroll"><table class="lines parts"><thead><tr><th>#</th><th>Our item</th><th>Part No</th><th>Description</th><th>Qty / pc</th><th>UOM</th><th class="num">Total qty</th><th></th></tr></thead>
+      <tbody>${parts.map((x) => partRow(x, products)).join("")}</tbody></table></div>
+    <div class="pbtns"><button type="button" class="btn small addpt">＋ Add part</button>
+      <button type="button" class="btn small frombom" hidden>⤓ Fill from item's material list</button>
+      <label class="check inline savebom" hidden><input type="checkbox" name="save_bom"> Also save as this item's material per piece</label></div>
+  </div></td></tr>`;
+}
+
 function lineRow(l, products, flag, type) {
   const defCat = type === "customer_po" ? "FG" : "RM";
-  return `<tr>
+  const nParts = Array.isArray(l.parts) ? l.parts.length : 0;
+  return `<tr class="line">
     <td class="ln"></td>
     <td ${type === "quotation" ? "hidden" : ""}><select name="product_id" class="prod ${l.found && l.product_id ? "auto" : ""}"><option value="">— not linked —</option>
       ${products.map((p) => `<option value="${p.id}" ${l.product_id === p.id ? "selected" : ""}>${h(p.code)} · ${h(p.name)}${p[flag] ? "" : ` (not ${flag})`}</option>`).join("")}</select></td>
     <td><input name="party_part_no" value="${h(l.party_part_no)}"></td>
-    <td><input name="description" value="${h(l.description)}"></td>
+    <td><input name="description" value="${h(l.description)}">${type === "customer_po"
+      ? `<button type="button" class="partsbtn ${nParts ? "has" : ""}" title="Parts / sub-items of this finished good">🧩 ${nParts ? `${nParts} part${nParts === 1 ? "" : "s"}` : "Add parts"}</button>` : ""}</td>
     <td><input name="hsn" value="${h(l.hsn)}"></td>
     <td><input name="qty" value="${numStr(l.qty)}" inputmode="decimal"></td>
     <td><input name="uom" value="${h(l.uom)}"></td>
@@ -594,13 +627,13 @@ function lineRow(l, products, flag, type) {
     <td><input name="gst_rate" class="gstpct" value="${l.gst_rate === null || l.gst_rate === undefined || l.gst_rate === "" ? 18 : numStr(l.gst_rate)}" inputmode="decimal" title="GST % for this line"></td>
     <td ${type === "quotation" ? "hidden" : ""}><span class="newbox" ${l.product_id ? "hidden" : ""}><label class="check inline"><input type="checkbox" name="create" ${l.create_product ? "checked" : ""}> create</label>
       <select name="category" title="Category for the new item code">${Object.keys(PRODUCT_CATEGORIES).map((k) => `<option ${k === defCat ? "selected" : ""}>${k}</option>`).join("")}</select></span></td>
-    <td><button type="button" class="rm" title="Remove line">✕</button></td></tr>`;
+    <td><button type="button" class="rm" title="Remove line">✕</button></td></tr>${type === "customer_po" ? partsRow(l, products) : ""}`;
 }
 
 pages.docForm = async (type, id, preset = null) => {
   const d = DOC_TYPES[type];
   if (!id && !can(type, "edit")) return pages.forbidden();
-  const [{ parties, products, recent, next_ref, free_refs = [] }, existing] = await Promise.all([
+  const [{ parties, products, recent, next_ref, free_refs = [], bom = [] }, existing] = await Promise.all([
     api("GET", `/api/d/${type}/options`),
     id ? api("GET", `/api/d/${type}/${id}`) : Promise.resolve(null),
   ]);
@@ -693,7 +726,7 @@ pages.docForm = async (type, id, preset = null) => {
   const DONE_WORD = { customer_po: "Dispatched", purchase_order: "Received", delivery_challan: "Invoiced", grn: "Billed" };
   const showProgress = (progress) => {
     // Under each quantity: how much is already done and how much is still pending.
-    $$("#lines tr").forEach((tr, i) => {
+    $$("#lines tr.line").forEach((tr, i) => {
       const l = progress[i];
       const cell = $("[name=qty]", tr)?.parentElement;
       if (!l || !cell || $(".prog", cell) || !DONE_WORD[type]) return;
@@ -718,7 +751,27 @@ pages.docForm = async (type, id, preset = null) => {
   }
 
   const tbody = $("#lines");
-  const renumber = () => { $$("tr", tbody).forEach((r, i) => ($(".ln", r).textContent = i + 1)); recalc(); };
+  const mainRows = () => $$("tr.line", tbody);
+  const renumber = () => { mainRows().forEach((r, i) => { $(".ln", r).textContent = i + 1; if (type === "customer_po") partsUi(r); }); recalc(); };
+  // Parts of a finished good (sales orders): the panel row right under its line.
+  const panelOf = (r) => (r.nextElementSibling?.classList.contains("partsrow") ? r.nextElementSibling : null);
+  const partsUi = (r) => {
+    const pr = panelOf(r);
+    if (!pr) return;
+    const rows = $$("tr.pt", pr), fg = num($("[name=qty]", r).value);
+    rows.forEach((x, i) => {
+      $(".pn", x).textContent = `${i + 1}`;
+      const per = $("[name=pt_qty]", x).value;
+      $(".pt_total", x).textContent = per !== "" && fg ? qtyTxt(num(per) * fg) : "";
+    });
+    const btn = $(".partsbtn", r);
+    btn.textContent = `🧩 ${rows.length ? `${rows.length} part${rows.length === 1 ? "" : "s"}` : "Add parts"}`;
+    btn.classList.toggle("has", rows.length > 0);
+    btn.classList.toggle("open", !pr.hidden);
+    const pid = Number($("[name=product_id]", r).value);
+    $(".frombom", pr).hidden = !editable || !bom.some((b) => b.product_id === pid);
+    $(".savebom", pr).hidden = !editable || !pid || !rows.length || !(can("products", "edit") || can("production", "edit"));
+  };
   // GST: worked out from each line's GST % and the party's state (GSTIN, or State in the master).
   // A typed tax amount or total is kept until "Recalculate GST" is pressed.
   const r2 = (n) => Math.round(n * 100) / 100;
@@ -727,7 +780,7 @@ pages.docForm = async (type, id, preset = null) => {
   const partyState = () => parties.find((p) => String(p.id) === $("#party_id").value)?.state || "";
   const autoType = () => gstTaxType(S.settings, $("#party_gstin").value, partyState());
   const taxTypeNow = () => $("#tax_type").value || autoType();
-  const gstNow = () => gstTotals($$("tr", tbody).map((r) => ({ amount: $("[name=amount]", r).value, gst_rate: $("[name=gst_rate]", r).value })), taxTypeNow());
+  const gstNow = () => gstTotals(mainRows().map((r) => ({ amount: $("[name=amount]", r).value, gst_rate: $("[name=gst_rate]", r).value })), taxTypeNow());
   let manualTax = false, manualTotal = !!(found && found.total && doc.total_amount);
   if (doc.id && doc.tax_type) {
     // A saved document keeps its amounts; they count as typed if they differ from what the lines give now.
@@ -765,8 +818,54 @@ pages.docForm = async (type, id, preset = null) => {
   };
   const addLine = () => { tbody.insertAdjacentHTML("beforeend", lineRow({}, products, flag, type)); renumber(); };
   if ($("#addline")) $("#addline").onclick = addLine;
-  tbody.addEventListener("click", (e) => { if (e.target.classList.contains("rm")) { e.target.closest("tr").remove(); renumber(); } });
+  tbody.addEventListener("click", (e) => {
+    const t = e.target, cl = t.classList;
+    if (cl.contains("rm")) { const r = t.closest("tr"); panelOf(r)?.remove(); r.remove(); renumber(); return; }
+    if (cl.contains("partsbtn")) {
+      const r = t.closest("tr"), pr = panelOf(r);
+      pr.hidden = !pr.hidden;
+      const blank = !pr.hidden && editable && !$("tr.pt", pr);
+      if (blank) $("tbody", pr).insertAdjacentHTML("beforeend", partRow({}, products));
+      partsUi(r);
+      if (blank) $("tr.pt:last-child [name=pt_desc]", pr)?.focus();
+      return;
+    }
+    const pr = t.closest("tr.partsrow");
+    if (!pr) return;
+    const r = pr.previousElementSibling;
+    if (cl.contains("addpt")) { $("tbody", pr).insertAdjacentHTML("beforeend", partRow({}, products)); $("tr.pt:last-child [name=pt_desc]", pr).focus(); }
+    else if (cl.contains("rmpt")) t.closest("tr.pt").remove();
+    else if (cl.contains("frombom")) {
+      const pid = Number($("[name=product_id]", r).value);
+      const have = new Set($$("[name=pt_item]", pr).map((x) => x.value));
+      $$("tr.pt", pr).forEach((x) => { if (!$("[name=pt_item]", x).value && !$("[name=pt_desc]", x).value && !$("[name=pt_part]", x).value) x.remove(); });
+      for (const b of bom.filter((b) => b.product_id === pid && !have.has(String(b.component_id))))
+        $("tbody", pr).insertAdjacentHTML("beforeend", partRow({ product_id: b.component_id, part_no: b.code, description: b.name, qty_per: b.qty_per, uom: b.uom }, products));
+    } else if (cl.contains("up")) {
+      // A row read as a part that is really its own order line: move it up as a main line.
+      const x = t.closest("tr.pt"), fg = num($("[name=qty]", r).value) || 1, v = (n) => $(`[name=${n}]`, x).value;
+      const qty = v("pt_qty") === "" ? "" : num(v("pt_qty")) * fg;
+      const line = { product_id: Number(v("pt_item")) || null, party_part_no: v("pt_part"), description: v("pt_desc"), qty, uom: v("pt_uom") };
+      x.remove();
+      pr.insertAdjacentHTML("afterend", lineRow(line, products, flag, type));
+    } else return;
+    partsUi(r); renumber();
+  });
+  tbody.addEventListener("input", (e) => {
+    if (e.target.name === "pt_qty") partsUi(e.target.closest("tr.partsrow").previousElementSibling);
+    if (e.target.name === "qty" && type === "customer_po") partsUi(e.target.closest("tr"));
+  });
   tbody.addEventListener("change", (e) => {
+    const pr = e.target.closest("tr.partsrow");
+    if (pr) {
+      if (e.target.name === "pt_item") {
+        const p = products.find((p) => String(p.id) === e.target.value), x = e.target.closest("tr");
+        const f = (n) => $(`[name=${n}]`, x);
+        if (p) { if (!f("pt_desc").value) f("pt_desc").value = p.name; if (!f("pt_part").value) f("pt_part").value = p.customer_part_no || p.code; if (!f("pt_uom").value) f("pt_uom").value = p.uom || ""; }
+      }
+      partsUi(pr.previousElementSibling);
+      return;
+    }
     const r = e.target.closest("tr");
     const f = (n) => $(`[name=${n}]`, r);
     if (e.target.name === "product_id") {
@@ -785,6 +884,7 @@ pages.docForm = async (type, id, preset = null) => {
     }
     if (["qty", "rate", "product_id"].includes(e.target.name) && f("qty").value && f("rate").value)
       f("amount").value = (num(f("qty").value) * num(f("rate").value)).toFixed(2);
+    if (type === "customer_po") partsUi(r);
     recalc();
   });
   tbody.addEventListener("input", (e) => ["amount", "gst_rate"].includes(e.target.name) && recalc());
@@ -828,6 +928,8 @@ pages.docForm = async (type, id, preset = null) => {
     $("[name=doc_date]").addEventListener("change", showBy);
   }
   if (!lines.length && editable) addLine();
+  // Parts read from the uploaded PO, or on a view-only order, are shown open.
+  if (found || !editable) $$("tr.partsrow", tbody).forEach((pr) => { if ($("tr.pt", pr)) pr.hidden = false; });
   renumber();
 
   $("#f").onsubmit = async (e) => {
@@ -838,11 +940,16 @@ pages.docForm = async (type, id, preset = null) => {
     body.parent_id = doc.parent_id || null;
     body.id = doc.id || null;
     body.pdf_file = doc.pdf_file || "";
-    body.lines = $$("tr", tbody).map((r) => ({
+    body.lines = mainRows().map((r) => ({
       product_id: $("[name=product_id]", r).value, party_part_no: $("[name=party_part_no]", r).value,
       description: $("[name=description]", r).value, hsn: $("[name=hsn]", r).value, qty: $("[name=qty]", r).value,
       uom: $("[name=uom]", r).value, rate: $("[name=rate]", r).value, amount: $("[name=amount]", r).value, gst_rate: $("[name=gst_rate]", r).value,
       create: type !== "quotation" && !$(".newbox", r).hidden && $("[name=create]", r).checked, category: $("[name=category]", r).value,
+      ...(panelOf(r) ? {
+        parts: $$("tr.pt", panelOf(r)).map((x) => ({ product_id: $("[name=pt_item]", x).value, part_no: $("[name=pt_part]", x).value,
+          description: $("[name=pt_desc]", x).value, qty_per: $("[name=pt_qty]", x).value, uom: $("[name=pt_uom]", x).value })),
+        save_bom: !$(".savebom", panelOf(r)).hidden && $("[name=save_bom]", panelOf(r)).checked,
+      } : {}),
     }));
     const btn = e.submitter;
     busy(btn, true, "Saving…");
