@@ -97,7 +97,7 @@ export function invoicePages(ctx) {
   function lineRow(l, products, gst) {
     return `<tr>
       <td class="ln"></td>
-      <td><select name="product_id" class="prod"><option value="">— pick item —</option>
+      <td><select name="product_id" class="prod" title="Needed, so stock goes down for it. Packing / freight: pick a Service (SV) item"><option value="">— pick item (needed) —</option>
         ${products.map((p) => `<option value="${p.id}" ${String(l.product_id) === String(p.id) ? "selected" : ""}>${h(p.code)} · ${h(p.name)}</option>`).join("")}</select></td>
       <td><input name="material_code" value="${h(l.material_code)}"></td>
       <td><input name="description" value="${h(l.description)}"></td>

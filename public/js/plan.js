@@ -54,9 +54,10 @@ export function planPages(ctx) {
     const period = p.get("period") === "month" ? "month" : "week";
     const editable = can("production", "edit");
     const d = await api("GET", "/api/production?" + new URLSearchParams({ period, date: p.get("date") || today() }));
-    const [{ rows: entries }, opts] = await Promise.all([
+    const [{ rows: entries }, opts, { rows: demand }] = await Promise.all([
       api("GET", "/api/production/log?" + new URLSearchParams({ from: d.start, to: d.end })),
       editable ? api("GET", "/api/production/options") : Promise.resolve({ products: [] }),
+      api("GET", "/api/production/demand"),
     ]);
     const { plan, lines } = d;
     const word = period === "month" ? "month" : "week";
@@ -75,13 +76,14 @@ export function planPages(ctx) {
       + (released && lines.length ? `<optgroup label="In this ${word}'s plan">${lines.map((l) => `<option value="${l.product_id}">★ ${h(l.code)} · ${h(l.name)} (to make ${qtyFmt(Math.max(0, l.planned_qty - l.done))})</option>`).join("")}</optgroup>` : "")
       + `<optgroup label="All products">${opts.products.filter((x) => !(released && inPlan.has(String(x.id)))).map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</optgroup>`;
     const entryBar = editable ? `<form id="entry" class="card entrybar">
-        <div class="ehead"><b>📝 Log production</b><span class="muted small">Part quantities are fine: every entry adds up${released ? ` and counts toward this ${word}'s plan` : ""}. Stock goes up, material per piece comes out.</span></div>
+        <div class="ehead"><b>📝 Log production</b><span class="muted small">Part quantities are fine: every entry adds up${released ? ` and counts toward this ${word}'s plan` : ""}. Stock goes up, material per piece comes out. Rejected pieces use material but do not go into stock.</span></div>
         <div class="efields">
           <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
           <label>Shift <select name="shift">${SHIFTS.map((s) => `<option value="${s}" ${(last.shift || "") === s ? "selected" : ""}>${s || "—"}</option>`).join("")}</select></label>
           <label>Operator <input name="operator" value="${h(last.operator || "")}" placeholder="optional"></label>
           <label class="grow">Product <select name="product_id" required>${prodOpts}</select></label>
           <label>Qty made <input name="qty" inputmode="decimal" class="qty" required></label>
+          <label>Rejected <input name="rejected" inputmode="decimal" class="qty" placeholder="0"></label>
           <label class="grow">Remarks <input name="remarks" placeholder="optional"></label>
           <button class="btn primary">💾 Save</button>
         </div></form>` : "";
@@ -151,6 +153,7 @@ export function planPages(ctx) {
         </div>
       </div>
       ${entryBar}
+      ${demandBlock(demand, word, editable, d.today)}
       ${planBlock}
       <section id="entries">
         <div class="head sub"><h2>Entries this ${word} <small class="muted" id="ecount"></small></h2>
@@ -201,8 +204,24 @@ export function planPages(ctx) {
       busy(btn, true, "Saving…");
       try {
         await api("POST", "/api/production/daily", { date: f.date.value, shift: f.shift.value, operator: f.operator.value, auto: true,
-          lines: [{ product_id: f.product_id.value, qty: f.qty.value, remarks: f.remarks.value }] });
+          lines: [{ product_id: f.product_id.value, qty: f.qty.value, rejected: f.rejected.value, remarks: f.remarks.value }] });
         flash("Saved and added to stock.");
+      } catch (err) { flash(err.message, "error"); }
+      route();
+    });
+
+    // ---- customer demand: tick rows, add them to this week's / month's plan (made if there is none yet)
+    const syncDemand = () => { const n = $$("input.dpick:checked").length; const b = $("#dadd"); if (b) { b.disabled = !n; b.textContent = `＋ Add ${n || ""} ticked to this ${word}'s plan`.replace("  ", " "); } };
+    $$("input.dpick").forEach((x) => (x.onchange = syncDemand));
+    $("#dall")?.addEventListener("change", (e) => { $$("input.dpick").forEach((x) => (x.checked = e.target.checked)); syncDemand(); });
+    syncDemand();
+    $("#dadd")?.addEventListener("click", async (e) => {
+      const rows = $$("input.dpick:checked").map((x) => ({ ...x.dataset }));
+      busy(e.target, true, "Adding…");
+      try {
+        const planId = plan?.id || (await api("POST", "/api/production", { period, date: d.start })).id;
+        await api("POST", `/api/production/${planId}/add`, { rows });
+        flash(`${rows.length} row${rows.length === 1 ? "" : "s"} added to the plan.${released ? "" : " Check them, then press Release plan."}`);
       } catch (err) { flash(err.message, "error"); }
       route();
     });
@@ -310,7 +329,7 @@ export function planPages(ctx) {
       ${rows.map((r) => `<tr>
         <td>${dmy(r.log_date)}</td><td>${h(r.shift || "")}</td>
         <td><a href="#" class="tracep" data-p="${r.product_id}" title="Show only this product"><b>${h(r.code)}</b></a> · ${h(r.name)}</td>
-        <td class="num"><b>${qtyFmt(r.qty)}</b> <span class="muted small">${h(r.uom || "")}</span></td>
+        <td class="num"><b>${qtyFmt(r.qty)}</b> <span class="muted small">${h(r.uom || "")}</span>${r.rejected ? `<div class="small rejq">${qtyFmt(r.rejected)} rejected</div>` : ""}</td>
         <td>${h(r.operator || "")}</td>
         ${compact ? "" : `<td>${r.plan_start ? `<a href="#/production?period=${r.period}&date=${r.plan_start}">${r.period === "month" ? "Month" : "Week"} ${dmy(r.plan_start)}</a>` : '<span class="muted">—</span>'}</td>
         <td>${r.order_id ? `<a href="#/d/customer_po/${r.order_id}">${h(r.order_no || "SO")}</a><div class="muted small">${h(r.order_party || "")}</div>` : '<span class="muted">—</span>'}</td>`}
@@ -331,6 +350,7 @@ export function planPages(ctx) {
         <label class="small">Date <input type="date" name="date" value="${r.log_date}" required></label>
         <label class="small">Shift <select name="shift">${SHIFTS.map((s) => `<option value="${s}" ${(r.shift || "") === s ? "selected" : ""}>${s || "—"}</option>`).join("")}</select></label>
         <label class="small">Qty <input name="qty" inputmode="decimal" class="qty" value="${r.qty}" required></label>
+        <label class="small">Rejected <input name="rejected" inputmode="decimal" class="qty" value="${r.rejected || ""}"></label>
         <label class="small">Operator <input name="operator" value="${h(r.operator || "")}"></label>
         <label class="small">Remarks <input name="remarks" value="${h(r.remarks || "")}"></label>
         <button class="btn small primary">Save</button><button type="button" class="btn small cancel">Cancel</button>
@@ -428,17 +448,43 @@ export function planPages(ctx) {
       <div class="kpis">
         <div class="kpi"><span>Working hours, full plan</span><b>${qtyFmt(n.hoursPlan)} h</b><small>planned qty × cycle time</small></div>
         <div class="kpi ${n.hoursLeft ? "info" : ""}"><span>Hours still to run</span><b>${qtyFmt(n.hoursLeft)} h</b><small>${shifts ? `≈ ${qtyFmt(shifts)} shifts of 8 h` : "nothing left"}</small></div>
-        <div class="kpi ${short.length ? "warn" : ""}"><span>RM / BOP short</span><b>${short.length}</b><small>${short.length ? "items to buy or arrange" : "enough in stock"}</small></div>
+        <div class="kpi ${short.length ? "warn" : ""}"><span>Items short</span><b>${short.length}</b><small>${short.length ? "items to buy or arrange" : "enough in stock"}</small></div>
       </div>
       ${n.noCycle.length ? `<p class="small warnline">⏱ No cycle time for ${h(n.noCycle.join(", "))}, so the hours leave them out. <a href="#/production/master">Set it in Production master</a>.</p>` : ""}
       ${n.noBom.length ? `<p class="small warnline">🧾 No material per piece for ${h(n.noBom.join(", "))}, so the list below leaves them out. <a href="#/production/master">Set it in Production master</a>.</p>` : ""}
       ${n.materials.length ? `<div class="scroll"><table class="grid mini needtable">
-        <tr><th>RM / BOP</th><th>Type</th><th class="num">For full plan</th><th class="num">Still needed</th><th class="num">In stock</th><th class="num">Short</th></tr>
-        ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""}" data-href="#/stock/${m.id}"><td><b>${h(m.code)}</b> · ${h(m.name)}</td><td>${h(m.category)}</td>
+        <tr><th>Material / sub-assembly</th><th>Type</th><th class="num">For full plan</th><th class="num">Still needed</th><th class="num">In stock</th><th class="num">Short</th></tr>
+        ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""} ${m.sub ? "subrow" : ""} lvl${Math.min(3, m.level || 1)}" data-href="#/stock/${m.id}"><td><b>${h(m.code)}</b> · ${h(m.name)}${m.sub ? '<span class="subtag">sub-assembly</span>' : ""}${(m.level || 1) > 1 ? '<span class="muted small"> (inside a sub-assembly)</span>' : ""}</td><td>${h(m.category)}</td>
           <td class="num">${qtyFmt(m.need_plan)}</td><td class="num">${qtyFmt(m.need_left)} <span class="muted small">${h(m.uom || "")}</span></td>
           <td class="num ${m.stock < 0 ? "neg" : ""}">${qtyFmt(m.stock)}</td>
-          <td class="num">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} short</span>` : '<span class="st done">OK</span>'}</td></tr>`).join("")}
+          <td class="num">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}</td></tr>`).join("")}
       </table></div>` : ""}
+      ${n.materials.some((m) => m.sub) ? '<p class="muted small">Sub-assemblies are taken from stock first. Only the pieces still to make add their own material, shown under them.</p>' : ""}
+    </section>`;
+  }
+
+  /** Customer demand: open sales order lines still to dispatch, against finished stock and plans. */
+  function demandBlock(rows, word, editable, todayIso) {
+    if (!rows?.length) return `<section class="card demand"><h2>Customer demand</h2><p class="muted small">No open sales orders waiting to be dispatched.</p></section>`;
+    const toMake = rows.filter((r) => r.to_make > 0);
+    return `<section class="card demand">
+      <h2>Customer demand <small class="muted">(${rows.length} open order line${rows.length === 1 ? "" : "s"} · ${toMake.length} still need a plan)</small></h2>
+      <p class="muted small">What customers ordered and is not yet dispatched. Finished stock and plan rows are given to the earliest delivery first; <b>To make</b> is what nothing covers yet.</p>
+      <div class="scroll"><table class="grid mini dtable">
+        <tr>${editable ? `<th><input type="checkbox" id="dall" title="Tick all" ${toMake.length ? "" : "disabled"}></th>` : ""}<th>Sales order</th><th>Product</th><th>Delivery</th>
+          <th class="num">Ordered</th><th class="num">Dispatched</th><th class="num">Pending</th><th class="num">From stock</th><th class="num">In a plan</th><th class="num">To make</th></tr>
+        ${rows.map((r) => `<tr class="drow">
+          ${editable ? `<td class="dpickcell">${r.to_make > 0 ? `<input type="checkbox" class="dpick" data-product_id="${r.product_id}" data-qty="${r.to_make}" data-order_id="${r.order_id}" data-target_date="${h(r.delivery_date || "")}">` : ""}</td>` : ""}
+          <td data-label="Sales order"><a href="#/d/customer_po/${r.order_id}">${h(r.order_no || r.order_ref)}</a><div class="muted small">${h(r.customer || "")}</div></td>
+          <td data-label="Product"><b>${h(r.code)}</b> · ${h(r.name)}</td>
+          <td data-label="Delivery" class="${r.delivery_date && r.delivery_date < todayIso && r.pending > 0 ? "neg" : ""}">${dmy(r.delivery_date)}</td>
+          <td class="num" data-label="Ordered">${qtyFmt(r.ordered)}</td><td class="num" data-label="Dispatched">${qtyFmt(r.dispatched)}</td>
+          <td class="num" data-label="Pending"><b>${qtyFmt(r.pending)}</b> <span class="muted small">${h(r.uom || "")}</span></td>
+          <td class="num" data-label="From stock">${qtyFmt(r.from_stock)}</td><td class="num" data-label="In a plan">${qtyFmt(r.planned)}</td>
+          <td class="num" data-label="To make">${r.to_make > 0 ? `<span class="tomake">${qtyFmt(r.to_make)}</span>` : '<span class="covered">✓ covered</span>'}</td></tr>`).join("")}
+      </table></div>
+      ${editable && toMake.length ? `<div class="addbar"><button type="button" class="btn primary" id="dadd" disabled>＋ Add ticked to this ${word}'s plan</button>
+        <span class="muted small">Adds a plan row per order with the To make quantity, linked to that sales order.</span></div>` : ""}
     </section>`;
   }
 

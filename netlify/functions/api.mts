@@ -11,7 +11,14 @@ class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
-const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
+/** Something the user should see before saving (stock going below zero, goods counted twice). They can save anyway. */
+class WarnError extends HttpError {
+  warnings: string[];
+  constructor(warnings: string[]) { super(409, warnings.join(" ")); this.warnings = warnings; }
+}
+/** Stop the save with warnings unless the user already saw them and pressed "Save anyway". */
+const confirmWarnings = (c: { body: any }, warnings: string[]) => { if (warnings.length && !c.body?.confirm_warnings) throw new WarnError(warnings); };
+const json =(data: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(data, { status, headers: { "cache-control": "no-store", ...headers } });
 const fail = (status: number, message: string): never => { throw new HttpError(status, message); };
 
@@ -456,6 +463,39 @@ route("POST", "/api/d/:type/match", async (c) => {
   return json({ party, how, productIds });
 });
 
+/** Before a document that moves stock is saved: stock going below zero (challan), and goods counted twice
+ * (a vendor invoice next to a GRN for the same goods). Shown to the user, who can still save. */
+async function stockWarningsForDoc(c: Ctx, query: any, type: string, did: number | null, parentId: number | null, partyId: number | null,
+  partyName: string, status: string, lines: { product_id: number; qty: number }[]) {
+  if (status === "Cancelled" || !lines.length) return;
+  const ids = [...new Set(lines.map((l) => l.product_id))];
+  const parentType = parentId ? (await query("SELECT doc_type FROM documents WHERE id = $1", [parentId]))[0]?.doc_type : null;
+  const warnings: string[] = [];
+  if (type === "delivery_challan") {
+    const need = new Map<number, number>(), back = new Map<number, number>();
+    for (const l of lines) need.set(l.product_id, (need.get(l.product_id) || 0) + l.qty);
+    if (did) for (const o of await query(`SELECT l.product_id, l.qty FROM document_lines l JOIN documents d ON d.id = l.document_id
+        WHERE d.id = $1 AND d.status <> 'Cancelled' AND l.product_id IS NOT NULL`, [did]))
+      back.set(o.product_id, (back.get(o.product_id) || 0) + Number(o.qty));
+    warnings.push(...await shortWarnings(query, need, back, "this challan sends"));
+  }
+  const sameParty = `(($1::int IS NOT NULL AND d.party_id = $1) OR LOWER(d.party_name) = LOWER($2))`;
+  if (type === "vendor_invoice" && parentType !== "grn") {
+    for (const g of await query(`SELECT d.ref_no, to_char(d.doc_date, 'DD/MM/YYYY') AS day, string_agg(p.code || ' x ' || l.qty, ', ' ORDER BY l.line_no) AS items
+        FROM documents d JOIN document_lines l ON l.document_id = d.id JOIN products p ON p.id = l.product_id
+        WHERE d.doc_type = 'grn' AND d.status = 'Received' AND ${sameParty} AND l.product_id = ANY($3)
+          AND NOT EXISTS (SELECT 1 FROM documents x WHERE x.parent_id = d.id AND x.status <> 'Cancelled' AND x.id <> $4)
+        GROUP BY d.id ORDER BY d.doc_date, d.id`, [partyId, partyName, ids, did || 0]))
+      warnings.push(`GRN ${g.ref_no} (${g.day}) already received ${g.items} from this vendor and is not billed yet. If this invoice is for those goods, open that GRN and make the vendor invoice from it instead, or stock goes up twice.`);
+  }
+  if (type === "grn" && parentType === "purchase_order") {
+    for (const v of await query(`SELECT d.ref_no, d.doc_no, to_char(d.doc_date, 'DD/MM/YYYY') AS day FROM documents d JOIN document_lines l ON l.document_id = d.id
+        WHERE d.doc_type = 'vendor_invoice' AND d.parent_id = $1 AND d.status <> 'Cancelled' AND l.product_id = ANY($2) GROUP BY d.id ORDER BY d.id`, [parentId, ids]))
+      warnings.push(`Vendor invoice ${v.ref_no}${v.doc_no ? ` (bill ${v.doc_no})` : ""} on this purchase order already added these goods to stock. A GRN for the same goods adds them again.`);
+  }
+  confirmWarnings(c, warnings);
+}
+
 route("POST", "/api/d/:type/save", async (c) => {
   const type = c.params.type;
   const d = docTypeOf(type);
@@ -525,6 +565,7 @@ route("POST", "/api/d/:type/save", async (c) => {
           messages.push(`Material per piece of "${desc || part}" updated from this order (${per.size} item${per.size === 1 ? "" : "s"}).`);
         }
       }
+      if (type === "delivery_challan" && !pid) fail(400, `Line "${desc || part}": pick the item, so stock goes down for it.`);
       lines.push([pid, part, desc, str(l.hsn), qty, str(l.uom).toUpperCase(), rate, amount, gstRate ?? 18, parts.length ? JSON.stringify(parts) : null]);
     }
     const subtotal = Math.round(lines.reduce((s, l) => s + (l[7] || 0), 0) * 100) / 100;
@@ -546,6 +587,8 @@ route("POST", "/api/d/:type/save", async (c) => {
       segment: segmentOf(b.segment),
     };
     if (!did && num(b.parent_id)) (header as any).parent_id = num(b.parent_id);
+    await stockWarningsForDoc(c, query, type, did, num((header as any).parent_id) ?? (did ? (await query("SELECT parent_id FROM documents WHERE id = $1", [did]))[0]?.parent_id : null),
+      partyId, partyName, header.status, lines.filter((l) => l[0] && l[4]).map((l) => ({ product_id: Number(l[0]), qty: Number(l[4]) })));
     // Same number from the same party (spaces, "/" and "-" ignored): a sales order's customer PO number is refused,
     // other documents get a note.
     const dup = header.doc_no && !d.own ? (await query(`SELECT ref_no FROM documents WHERE doc_type = $1 AND id <> $4
@@ -835,6 +878,7 @@ route("POST", "/api/invoices/save", async (c) => {
     const qty = num(l.qty), rate = num(l.rate), disc = num(l.disc) || 0;
     if (!str(l.description) && !qty) continue;
     if (!qty || rate === null) fail(400, `Line "${str(l.description) || "?"}": quantity and rate are needed.`);
+    if (!num(l.product_id)) fail(400, `Line "${str(l.description) || "?"}": pick the item, so stock goes down for it. For charges like packing or freight, pick a Service (SV) item; add one in Products if it is not there yet.`);
     const amount = round2(qty! * rate! * (1 - disc / 100));
     let lineRate = num(l.gst_rate) ?? num(b.gst_rate);
     if (lineRate === null && num(l.product_id)) lineRate = num((await one("SELECT gst_rate FROM products WHERE id = $1", [num(l.product_id)]))?.gst_rate);
@@ -855,12 +899,30 @@ route("POST", "/api/invoices/save", async (c) => {
     if (so && !samePoNo(b.po_no, so.doc_no))
       fail(400, `PO Number ${str(b.po_no)} does not match sales order ${so.ref_no} (customer PO ${so.doc_no}). Correct the PO Number, or make the invoice without that sales order.`);
   }
+  // Before saving: stock that would go below zero, and goods already sent on a challan that this invoice does not pick.
+  const status = ["Issued", "Cancelled"].includes(b.status) ? b.status : "Issued";
+  if (status !== "Cancelled" && !num(b.challan_id)) {
+    const need = new Map<number, number>(), back = new Map<number, number>();
+    for (const l of lines) if (l[0]) need.set(l[0], (need.get(l[0]) || 0) + Number(l[6]));
+    if (id) for (const o of await q(`SELECT l.product_id, l.qty FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+        WHERE i.id = $1 AND i.status <> 'Cancelled' AND i.challan_id IS NULL AND l.product_id IS NOT NULL`, [id]))
+      back.set(o.product_id, (back.get(o.product_id) || 0) + Number(o.qty));
+    const warnings = await shortWarnings(q, need, back, "this invoice dispatches");
+    const open = await q(`SELECT d.id, d.ref_no, to_char(d.doc_date, 'DD/MM/YYYY') AS day, string_agg(p.code || ' x ' || l.qty, ', ' ORDER BY l.line_no) AS items
+      FROM documents d JOIN document_lines l ON l.document_id = d.id JOIN products p ON p.id = l.product_id
+      WHERE d.doc_type = 'delivery_challan' AND d.status = 'Open' AND d.party_id = $1 AND l.product_id = ANY($2)
+        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.challan_id = d.id AND i.status <> 'Cancelled' AND i.id <> $3)
+      GROUP BY d.id ORDER BY d.doc_date, d.id`, [customerId, [...need.keys()], id || 0]);
+    for (const dc of open)
+      warnings.push(`Delivery challan ${dc.ref_no} (${dc.day}) already sent ${dc.items} to this customer and is not invoiced yet. If this invoice is for those goods, open that challan and press Make Invoice instead, or stock goes down twice.`);
+    confirmWarnings(c, warnings);
+  }
   const header: any = {
     inv_date: invDate, customer_id: customerId, customer_po_id: num(b.customer_po_id), po_no: str(b.po_no) || null,
     po_date: isoDate(b.po_date), supplier_code: str(b.supplier_code) || null, bill_to: str(b.bill_to), ship_to: str(b.ship_to),
     gstin: str(b.gstin).toUpperCase() || cust.gstin, pan: str(b.pan).toUpperCase() || cust.pan, tax_type: taxType, gst_rate: gstRate,
     subtotal, cgst, sgst, igst, total, delivery_condition: str(b.delivery_condition), payment_terms: str(b.payment_terms),
-    packing: JSON.stringify(packing), status: ["Issued", "Cancelled"].includes(b.status) ? b.status : "Issued",
+    packing: JSON.stringify(packing), status,
     challan_id: num(b.challan_id), segment: segmentOf(b.segment),
   };
   const res = await tx(async (query) => {
@@ -1169,9 +1231,35 @@ route("GET", "/api/links/:kind/:id", async (c) => {
 
 // ---------------------------------------------------------------- stock
 // Balance = manual entries + vendor invoice receipts - sales invoice dispatches.
-const STOCK_KINDS: Record<string, number> = { Opening: 1, Production: 1, Issue: -1, Adjustment: 0 };
+// Return = goods a customer sent back (into stock); Scrap = rejected / damaged stock written off.
+const STOCK_KINDS: Record<string, number> = { Opening: 1, Production: 1, Issue: -1, Adjustment: 0, Return: 1, Scrap: -1 };
 const STOCK_SUM = `SELECT product_id, SUM(qty) FILTER (WHERE grp = 'manual') AS manual, SUM(qty) FILTER (WHERE grp = 'in') AS received,
   -SUM(qty) FILTER (WHERE grp = 'out') AS dispatched, SUM(qty) AS balance FROM stock_flow GROUP BY product_id`;
+
+/** Stock now of the given items. */
+async function stockOf(query: any, ids: number[]) {
+  const m = new Map<number, { code: string; name: string; uom: string; category: string; balance: number }>();
+  if (!ids.length) return m;
+  for (const r of await query(`SELECT p.id, p.code, p.name, p.uom, p.category, COALESCE(f.balance, 0) AS balance FROM products p
+      LEFT JOIN (${STOCK_SUM}) f ON f.product_id = p.id WHERE p.id = ANY($1)`, [ids]))
+    m.set(Number(r.id), { ...r, balance: Number(r.balance) });
+  return m;
+}
+const fmtQty = (n: number) => (Math.round(n * 1000) / 1000).toLocaleString("en-IN");
+/** One warning per item that would go below zero. need: item -> qty taken out; back: qty this same document already took out (when editing it). */
+async function shortWarnings(query: any, need: Map<number, number>, back: Map<number, number>, what: string, subHint = false) {
+  const st = await stockOf(query, [...need.keys()]);
+  const out: string[] = [];
+  for (const [id, n] of need) {
+    const s = st.get(id);
+    if (!s || s.category === "SV") continue; // services are never held in stock
+    const have = s.balance + (back.get(id) || 0);
+    if (n > have + 1e-9)
+      out.push(`${s.code} ${s.name}: ${what} ${fmtQty(n)} ${s.uom || ""}, but only ${fmtQty(Math.max(0, have))} in stock, so stock would go to ${fmtQty(have - n)}.`
+        + (subHint && s.category === "SA" ? " Log the sub-assembly as made first." : ""));
+  }
+  return out;
+}
 
 route("GET", "/api/stock", async (c) => {
   require(c, "stock");
@@ -1223,6 +1311,10 @@ route("POST", "/api/stock/move", async (c) => {
   if (!lines.length) fail(400, "Add at least one item with a quantity.");
   const consume = kind === "Production" ? clean(b.consume) : [];
   const sign = STOCK_KINDS[kind];
+  const out = new Map<number, number>();
+  for (const l of lines) { const v = sign ? sign * Math.abs(l.qty) : l.qty; if (v < 0) out.set(l.product_id, (out.get(l.product_id) || 0) - v); }
+  for (const l of consume) out.set(l.product_id, (out.get(l.product_id) || 0) + Math.abs(l.qty));
+  confirmWarnings(c, await shortWarnings(q, out, new Map(), "this entry takes out"));
   const batch = randomUUID().slice(0, 8);
   await tx(async (query) => {
     for (const l of lines)
@@ -1327,42 +1419,126 @@ route("GET", "/api/production", async (c) => {
   return json({ period, start, end, today: todayIso(), plan, lines, others, needs: lines.length ? await planNeeds(lines) : null });
 });
 
-/** Working hours (qty x cycle time) and material (qty x material per piece) a plan needs, against stock now. */
+/** Working hours (qty x cycle time) and material a plan needs, against stock now. Material goes down every level:
+ * a sub-assembly (an item with its own material per piece) is taken from stock first, and only the pieces still to
+ * make add their own material. */
 async function planNeeds(lines: any[]) {
   let hoursPlan = 0, hoursLeft = 0;
   const noCycle: string[] = [], noBom: string[] = [];
-  const mat = new Map<number, { plan: number; left: number }>();
-  const bom = await q("SELECT product_id, component_id, qty_per FROM product_bom WHERE product_id = ANY($1)", [lines.map((l) => l.product_id)]);
+  const allBom = await q("SELECT product_id, component_id, qty_per FROM product_bom");
+  const bomOf = (id: number) => allBom.filter((b) => b.product_id === id).map((b) => ({ component_id: Number(b.component_id), qty_per: Number(b.qty_per) }));
   // A row made for a sales order uses the parts listed on that order's line (linked items only), if any.
   const orderIds = [...new Set(lines.map((l) => l.order_id).filter(Boolean))];
   const orderParts = orderIds.length ? await q("SELECT document_id, product_id, parts FROM document_lines WHERE document_id = ANY($1) AND parts IS NOT NULL", [orderIds]) : [];
   const fromOrder = (l: any) => {
     const ol = orderParts.find((o) => o.document_id === l.order_id && o.product_id === l.product_id);
-    const list = (Array.isArray(ol?.parts) ? ol.parts : []).filter((x: any) => x.product_id && Number(x.qty_per) > 0);
-    return list.map((x: any) => ({ product_id: l.product_id, component_id: Number(x.product_id), qty_per: Number(x.qty_per) }));
+    const list = (Array.isArray(ol?.parts) ? ol.parts : []).filter((x: any) => x.product_id && Number(x.qty_per) > 0 && Number(x.product_id) !== l.product_id);
+    return list.map((x: any) => ({ component_id: Number(x.product_id), qty_per: Number(x.qty_per) }));
+  };
+  const mat = new Map<number, { plan: number; left: number; make: number; level: number }>();
+  const stockIds = new Set<number>(allBom.map((b) => Number(b.product_id)).concat(allBom.map((b) => Number(b.component_id))));
+  const stockNow = await stockOf(q, [...stockIds]);
+  const free = new Map<number, number>([...stockNow].map(([id, s]) => [id, Math.max(0, s.balance)])); // stock not yet given to a need
+  const explode = (parts: { component_id: number; qty_per: number }[], plan: number, left: number, level: number, path: number[]) => {
+    for (const b of parts) {
+      const m = mat.get(b.component_id) || { plan: 0, left: 0, make: 0, level };
+      const needPlan = plan * b.qty_per, needLeft = left * b.qty_per;
+      m.plan += needPlan; m.left += needLeft; m.level = Math.min(m.level, level);
+      mat.set(b.component_id, m);
+      const sub = bomOf(b.component_id);
+      if (!sub.length || path.includes(b.component_id) || level > 6) continue;
+      // a sub-assembly: use what is in stock, make the rest, and that rest needs its own material
+      const use = Math.min(free.get(b.component_id) || 0, needLeft);
+      free.set(b.component_id, (free.get(b.component_id) || 0) - use);
+      m.make += needLeft - use;
+      explode(sub, needPlan, needLeft - use, level + 1, [...path, b.component_id]);
+    }
   };
   for (const l of lines) {
     const left = Math.max(0, l.planned_qty - l.done), ct = Number(l.cycle_time) || 0;
     if (ct > 0) { hoursPlan += (l.planned_qty * ct) / 3600; hoursLeft += (left * ct) / 3600; } else noCycle.push(l.code);
     const own = l.order_id ? fromOrder(l) : [];
-    const parts = own.length ? own : bom.filter((b) => b.product_id === l.product_id);
+    const parts = own.length ? own : bomOf(l.product_id);
     if (!parts.length) noBom.push(l.code);
-    for (const b of parts) {
-      const m = mat.get(b.component_id) || { plan: 0, left: 0 };
-      m.plan += l.planned_qty * Number(b.qty_per); m.left += left * Number(b.qty_per);
-      mat.set(b.component_id, m);
-    }
+    explode(parts, l.planned_qty, left, 1, [l.product_id]);
   }
   const ids = [...mat.keys()];
   const stock = ids.length ? await q(`SELECT p.id, p.code, p.name, p.uom, p.category, COALESCE(f.balance, 0) AS balance
-    FROM products p LEFT JOIN (${STOCK_SUM}) f ON f.product_id = p.id WHERE p.id = ANY($1) ORDER BY p.category, p.code`, [ids]) : [];
+    FROM products p LEFT JOIN (${STOCK_SUM}) f ON f.product_id = p.id WHERE p.id = ANY($1)`, [ids]) : [];
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  const subIds = new Set(allBom.map((b) => Number(b.product_id)));
   const materials = stock.map((p) => {
-    const m = mat.get(p.id)!, inStock = Number(p.balance);
-    return { id: p.id, code: p.code, name: p.name, uom: p.uom, category: p.category, need_plan: r3(m.plan), need_left: r3(m.left), stock: r3(inStock), short: r3(Math.max(0, m.left - inStock)) };
-  });
+    const m = mat.get(p.id)!, inStock = Number(p.balance), isSub = subIds.has(p.id);
+    // a sub-assembly is short by what still has to be made; its own material shows on the rows below it
+    return { id: p.id, code: p.code, name: p.name, uom: p.uom, category: p.category, level: m.level, sub: isSub,
+      need_plan: r3(m.plan), need_left: r3(m.left), stock: r3(inStock), short: r3(isSub ? m.make : Math.max(0, m.left - inStock)) };
+  }).sort((a, b) => Number(b.sub) - Number(a.sub) || a.level - b.level || String(a.category).localeCompare(b.category) || String(a.code).localeCompare(b.code));
   return { hoursPlan: Math.round(hoursPlan * 10) / 10, hoursLeft: Math.round(hoursLeft * 10) / 10, noCycle, noBom, materials };
 }
+
+/** Customer demand: every open sales order line still to dispatch, against finished stock and what plans already cover.
+ * Stock and unlinked plan rows are given to the earliest delivery first. */
+async function customerDemand() {
+  const orders = await q(`SELECT id, ref_no, doc_no, party_name, to_char(doc_date, 'YYYY-MM-DD') AS doc_date, to_char(delivery_date, 'YYYY-MM-DD') AS delivery_date
+    FROM documents WHERE doc_type = 'customer_po' AND COALESCE(status, 'Open') NOT IN ('Completed', 'Cancelled') ORDER BY delivery_date NULLS LAST, doc_date, id LIMIT 300`);
+  const rows: any[] = [];
+  for (const o of orders) {
+    const p = await progressOf(q, o.id);
+    for (const l of p?.lines || []) if (l.product_id && l.pending > 0)
+      rows.push({ order_id: o.id, order_ref: o.ref_no, order_no: o.doc_no, customer: o.party_name, delivery_date: o.delivery_date || o.doc_date,
+        product_id: Number(l.product_id), ordered: Number(l.qty), dispatched: Number(l.done), pending: Number(l.pending) });
+  }
+  const ids = [...new Set(rows.map((r) => r.product_id))];
+  const st = await stockOf(q, ids);
+  // plan rows not yet finished, in plans that have not ended
+  const open = ids.length ? await q(`SELECT l.product_id, l.order_id, GREATEST(0, l.planned_qty - COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0)) AS left
+    FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id WHERE pl.end_date >= $1 AND l.product_id = ANY($2)`, [todayIso(), ids]) : [];
+  const freeStock = new Map<number, number>(ids.map((id) => [id, Math.max(0, st.get(id)?.balance || 0)]));
+  const freePlan = new Map<number, number>();
+  for (const r of rows) r.planned = 0;
+  for (const o of open) {
+    const left = Number(o.left);
+    const own = o.order_id ? rows.find((r) => r.order_id === o.order_id && r.product_id === o.product_id) : null;
+    if (own) own.planned += left; else freePlan.set(o.product_id, (freePlan.get(o.product_id) || 0) + left);
+  }
+  for (const r of rows) {
+    const s = st.get(r.product_id);
+    Object.assign(r, { code: s?.code, name: s?.name, uom: s?.uom, stock: s?.balance || 0 });
+    let need = Math.max(0, r.pending - r.planned);
+    const fromStock = Math.min(freeStock.get(r.product_id) || 0, need); freeStock.set(r.product_id, (freeStock.get(r.product_id) || 0) - fromStock); need -= fromStock;
+    const fromPlan = Math.min(freePlan.get(r.product_id) || 0, need); freePlan.set(r.product_id, (freePlan.get(r.product_id) || 0) - fromPlan); need -= fromPlan;
+    r.from_stock = Math.round(fromStock * 1000) / 1000; r.planned = Math.round((r.planned + fromPlan) * 1000) / 1000; r.to_make = Math.round(need * 1000) / 1000;
+  }
+  return rows;
+}
+
+route("GET", "/api/production/demand", async (c) => {
+  require(c, "production");
+  return json({ rows: await customerDemand(), today: todayIso() });
+});
+
+/** Add demand rows (product, qty, sales order) to a plan. */
+route("POST", "/api/production/:id/add", async (c) => {
+  require(c, "production", "edit");
+  const id = Number(c.params.id);
+  const plan = await one("SELECT id, to_char(end_date, 'YYYY-MM-DD') AS end_date FROM production_plans WHERE id = $1", [id]);
+  if (!plan) fail(404, "Plan not found");
+  const rows = (Array.isArray(c.body.rows) ? c.body.rows : []).slice(0, 100)
+    .map((r: any) => ({ product_id: num(r.product_id), qty: num(r.qty), order_id: num(r.order_id), target_date: isoDate(r.target_date) }))
+    .filter((r: any) => r.product_id && r.qty && r.qty > 0);
+  if (!rows.length) fail(400, "Nothing to add.");
+  await tx(async (query) => {
+    let n = Number((await query("SELECT COALESCE(MAX(line_no), 0) AS n FROM production_plan_lines WHERE plan_id = $1", [id]))[0].n);
+    for (const r of rows) {
+      const same = (await query("SELECT id FROM production_plan_lines WHERE plan_id = $1 AND product_id = $2 AND order_id IS NOT DISTINCT FROM $3 LIMIT 1", [id, r.product_id, r.order_id]))[0];
+      const target = r.target_date && r.target_date < plan.end_date ? r.target_date : plan.end_date;
+      if (same) await query("UPDATE production_plan_lines SET planned_qty = planned_qty + $1 WHERE id = $2", [r.qty, same.id]);
+      else await query("INSERT INTO production_plan_lines (plan_id, line_no, product_id, planned_qty, target_date, order_id) VALUES ($1,$2,$3,$4,$5,$6)",
+        [id, ++n, r.product_id, r.qty, target, r.order_id]);
+    }
+  });
+  return json({ ok: true, added: rows.length });
+});
 
 // ---- production master: cycle time and material per piece of each item made in-house
 route("GET", "/api/production/master", async (c) => {
@@ -1426,7 +1602,7 @@ route("GET", "/api/production/log", async (c) => {
   if (num(sp.get("product"))) { params.push(num(sp.get("product"))); where += ` AND g.product_id = $${params.length}`; }
   if (str(sp.get("shift"))) { params.push(str(sp.get("shift"))); where += ` AND g.shift = $${params.length}`; }
   if (str(sp.get("q"))) { params.push(`%${str(sp.get("q"))}%`); where += ` AND (g.operator ILIKE $${params.length} OR g.remarks ILIKE $${params.length} OR p.code ILIKE $${params.length} OR p.name ILIKE $${params.length})`; }
-  const rows = await q(`SELECT g.id, to_char(g.log_date, 'YYYY-MM-DD') AS log_date, g.qty, g.shift, g.operator, g.remarks, g.batch, g.line_id,
+  const rows = await q(`SELECT g.id, to_char(g.log_date, 'YYYY-MM-DD') AS log_date, g.qty, COALESCE(g.rejected, 0) AS rejected, g.shift, g.operator, g.remarks, g.batch, g.line_id,
       p.id AS product_id, p.code, p.name, p.uom, pl.period, to_char(pl.start_date, 'YYYY-MM-DD') AS plan_start, to_char(pl.end_date, 'YYYY-MM-DD') AS plan_end,
       l.order_id, d.doc_no AS order_no, d.party_name AS order_party, u.full_name AS by_user,
       to_char(g.created_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH24:MI') AS entered_at,
@@ -1436,7 +1612,7 @@ route("GET", "/api/production/log", async (c) => {
     LEFT JOIN documents d ON d.id = l.order_id LEFT JOIN users u ON u.id = g.created_by
     WHERE ${where} ORDER BY g.log_date DESC, g.id DESC LIMIT 2000`, params);
   const products = await q("SELECT DISTINCT p.id, p.code, p.name FROM production_logs g JOIN products p ON p.id = g.product_id ORDER BY p.code");
-  return json({ rows: rows.map((r) => ({ ...r, qty: Number(r.qty) })), products });
+  return json({ rows: rows.map((r) => ({ ...r, qty: Number(r.qty), rejected: Number(r.rejected) })), products });
 });
 
 route("GET", "/api/production/:id", async (c) => {
@@ -1504,23 +1680,61 @@ route("DELETE", "/api/production/:id", async (c) => {
   return json({ ok: true, entries: logs.length });
 });
 
+/** Material per piece for a production entry: the sales order line's own parts when the plan row is made for an order
+ * that lists linked parts, else the product's material per piece (BOM). */
+async function materialFor(query: any, productId: number, lineId: number | null): Promise<{ component_id: number; qty_per: number }[]> {
+  if (lineId) {
+    const ol = (await query(`SELECT dl.parts FROM production_plan_lines l JOIN document_lines dl ON dl.document_id = l.order_id AND dl.product_id = l.product_id
+      WHERE l.id = $1 AND dl.parts IS NOT NULL ORDER BY dl.line_no LIMIT 1`, [lineId]))[0];
+    const per = new Map<number, number>();
+    for (const x of Array.isArray(ol?.parts) ? ol.parts : []) {
+      const comp = num(x.product_id), qp = num(x.qty_per);
+      if (comp && qp && qp > 0 && comp !== productId) per.set(comp, (per.get(comp) || 0) + qp);
+    }
+    if (per.size) return [...per].map(([component_id, qty_per]) => ({ component_id, qty_per }));
+  }
+  return (await query("SELECT component_id, qty_per FROM product_bom WHERE product_id = $1", [productId]))
+    .map((b: any) => ({ component_id: Number(b.component_id), qty_per: Number(b.qty_per) }));
+}
+
+/** The stock side of a production entry: good pieces into stock; material for good + rejected pieces out of stock. */
+async function writeProductionMoves(query: any, e: { batch: string; day: string; product_id: number; qty: number; rejected: number; line_id: number | null; ref: string; note: string; by: number }) {
+  await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Production',$4,$5,$6,$7)",
+    [e.day, e.product_id, e.qty, e.batch, e.ref, e.note, e.by]);
+  const used = e.qty + (e.rejected || 0);
+  for (const b of await materialFor(query, e.product_id, e.line_id))
+    await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Consumed',$4,$5,$6,$7)",
+      [e.day, b.component_id, -Math.round(b.qty_per * used * 1000) / 1000, e.batch, e.ref, e.note, e.by]);
+}
+const productionNote = (e: { shift?: string; operator?: string; remarks?: string; rejected?: number }) =>
+  [e.shift && `Shift ${e.shift}`, e.operator, e.rejected ? `${e.rejected} rejected` : "", e.remarks].filter(Boolean).join(" · ") || "Production entry";
+
+/** Warnings when production would use more material than is in stock. */
+async function productionWarnings(entries: { product_id: number; qty: number; rejected: number; line_id: number | null }[]) {
+  const need = new Map<number, number>();
+  for (const e of entries)
+    for (const b of await materialFor(q, e.product_id, e.line_id))
+      need.set(b.component_id, (need.get(b.component_id) || 0) + b.qty_per * (e.qty + (e.rejected || 0)));
+  return shortWarnings(q, need, new Map(), "this entry uses", true);
+}
+
 /** Book one finished-production entry: the log line plus a Production stock entry that uses up the material per piece. */
-async function bookProduction(query: any, e: { line_id: number | null; product_id: number; qty: number; day: string; shift: string; operator: string; remarks: string; user: number }) {
+async function bookProduction(query: any, e: { line_id: number | null; product_id: number; qty: number; rejected: number; day: string; shift: string; operator: string; remarks: string; user: number }) {
   let ref = "Daily production";
   if (e.line_id) {
     const pl = (await query(`SELECT pl.period, to_char(pl.start_date, 'DD/MM/YYYY') AS s FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id WHERE l.id = $1`, [e.line_id]))[0];
     if (pl) ref = `Plan ${pl.period} of ${pl.s}`;
   }
-  const note = [e.shift && `Shift ${e.shift}`, e.operator, e.remarks].filter(Boolean).join(" · ") || "Production entry";
   const batch = randomUUID().slice(0, 8);
-  await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Production',$4,$5,$6,$7)",
-    [e.day, e.product_id, e.qty, batch, ref, note, e.user]);
-  for (const b of await query("SELECT component_id, qty_per FROM product_bom WHERE product_id = $1", [e.product_id]))
-    await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Consumed',$4,$5,$6,$7)",
-      [e.day, b.component_id, -Math.round(Number(b.qty_per) * e.qty * 1000) / 1000, batch, ref, note, e.user]);
-  await query(`INSERT INTO production_logs (line_id, product_id, log_date, qty, shift, operator, remarks, batch, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [e.line_id, e.product_id, e.day, e.qty, e.shift || null, e.operator || null, e.remarks || null, batch, e.user]);
+  await writeProductionMoves(query, { batch, day: e.day, product_id: e.product_id, qty: e.qty, rejected: e.rejected, line_id: e.line_id, ref, note: productionNote(e), by: e.user });
+  await query(`INSERT INTO production_logs (line_id, product_id, log_date, qty, rejected, shift, operator, remarks, batch, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [e.line_id, e.product_id, e.day, e.qty, e.rejected || 0, e.shift || null, e.operator || null, e.remarks || null, batch, e.user]);
 }
+const rejectedOf = (v: unknown) => {
+  const r = num(v) || 0;
+  if (r < 0) fail(400, "Rejected quantity cannot be below 0.");
+  return r;
+};
 
 // "+ Done" on a plan row: a partial entry; several add up.
 route("POST", "/api/production/line/:id/done", async (c) => {
@@ -1530,7 +1744,9 @@ route("POST", "/api/production/line/:id/done", async (c) => {
   if (line.status !== "Released") fail(400, "Release the plan first, then log what is finished.");
   const qty = num(c.body.qty);
   if (!qty || qty <= 0) fail(400, "Enter the quantity finished.");
-  await tx((query) => bookProduction(query, { line_id: line.id, product_id: line.product_id, qty, day: isoDate(c.body.date) || todayIso(),
+  const rejected = rejectedOf(c.body.rejected);
+  confirmWarnings(c, await productionWarnings([{ product_id: line.product_id, qty, rejected, line_id: line.id }]));
+  await tx((query) => bookProduction(query, { line_id: line.id, product_id: line.product_id, qty, rejected, day: isoDate(c.body.date) || todayIso(),
     shift: str(c.body.shift), operator: str(c.body.operator), remarks: str(c.body.remarks), user: c.user!.id }));
   return json({ ok: true });
 });
@@ -1541,24 +1757,27 @@ route("POST", "/api/production/daily", async (c) => {
   const b = c.body;
   const day = isoDate(b.date) || fail(400, "Date is required.");
   const lines = (Array.isArray(b.lines) ? b.lines : []).slice(0, 100)
-    .map((l: any) => ({ product_id: num(l.product_id), qty: num(l.qty), line_id: num(l.line_id), remarks: str(l.remarks) }))
+    .map((l: any) => ({ product_id: num(l.product_id), qty: num(l.qty), rejected: num(l.rejected) || 0, line_id: num(l.line_id), remarks: str(l.remarks) }))
     .filter((l: any) => l.product_id && l.qty);
   if (!lines.length) fail(400, "Add at least one product with the quantity made.");
   if (lines.some((l: any) => l.qty! <= 0)) fail(400, "Quantities must be above zero.");
-  await tx(async (query) => {
-    for (const l of lines) {
-      if (!l.line_id && b.auto) // count toward the released plan row for this product and day (week first, rows still open first)
-        l.line_id = (await query(`SELECT l.id FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id
-          WHERE l.product_id = $1 AND pl.status = 'Released' AND pl.start_date <= $2 AND pl.end_date >= $2
-          ORDER BY (COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0) < l.planned_qty) DESC, (pl.period = 'week') DESC, l.target_date NULLS LAST, l.id LIMIT 1`,
-          [l.product_id, day]))[0]?.id ?? null;
-      if (l.line_id) {
-        const ok = (await query(`SELECT 1 FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id
-          WHERE l.id = $1 AND l.product_id = $2 AND pl.status = 'Released'`, [l.line_id, l.product_id]))[0];
-        if (!ok) fail(400, "A plan row picked does not match its product or is not released. Pick the row again.");
-      }
-      await bookProduction(query, { line_id: l.line_id, product_id: l.product_id!, qty: l.qty!, day, shift: str(b.shift), operator: str(b.operator), remarks: l.remarks, user: c.user!.id });
+  if (lines.some((l: any) => l.rejected < 0)) fail(400, "Rejected quantity cannot be below 0.");
+  for (const l of lines) {
+    if (!l.line_id && b.auto) // count toward the released plan row for this product and day (week first, rows still open first)
+      l.line_id = (await q(`SELECT l.id FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id
+        WHERE l.product_id = $1 AND pl.status = 'Released' AND pl.start_date <= $2 AND pl.end_date >= $2
+        ORDER BY (COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0) < l.planned_qty) DESC, (pl.period = 'week') DESC, l.target_date NULLS LAST, l.id LIMIT 1`,
+        [l.product_id, day]))[0]?.id ?? null;
+    if (l.line_id) {
+      const ok = await one(`SELECT 1 FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id
+        WHERE l.id = $1 AND l.product_id = $2 AND pl.status = 'Released'`, [l.line_id, l.product_id]);
+      if (!ok) fail(400, "A plan row picked does not match its product or is not released. Pick the row again.");
     }
+  }
+  confirmWarnings(c, await productionWarnings(lines as any));
+  await tx(async (query) => {
+    for (const l of lines)
+      await bookProduction(query, { line_id: l.line_id, product_id: l.product_id!, qty: l.qty!, rejected: l.rejected, day, shift: str(b.shift), operator: str(b.operator), remarks: l.remarks, user: c.user!.id });
   });
   const names = await q("SELECT id, name FROM products WHERE id = ANY($1)", [lines.map((l: any) => l.product_id)]);
   const nameOf = (id: number) => names.find((n) => n.id === id)?.name || "item";
@@ -1585,24 +1804,141 @@ route("PUT", "/api/production/log/:id", async (c) => {
   if (!log) fail(404, "Entry not found");
   const qty = num(c.body.qty);
   if (!qty || qty <= 0) fail(400, "Enter the quantity made.");
+  const rejected = rejectedOf(c.body.rejected);
   const day = isoDate(c.body.date) || fail(400, "Date is required.");
   // Same entry (keeps who made it and when); its stock entry is rebuilt for the new date and quantity.
-  const e = { shift: str(c.body.shift), operator: str(c.body.operator), remarks: str(c.body.remarks) };
+  const e = { shift: str(c.body.shift), operator: str(c.body.operator), remarks: str(c.body.remarks), rejected };
   await tx(async (query) => {
     const old = (await query("SELECT ref, created_by FROM stock_moves WHERE batch = $1 AND kind = 'Production' LIMIT 1", [log.batch]))[0] || {};
     if (log.batch) await query("DELETE FROM stock_moves WHERE batch = $1", [log.batch]);
     const batch = log.batch || randomUUID().slice(0, 8);
-    const ref = old.ref || "Daily production", by = old.created_by || c.user!.id;
-    const note = [e.shift && `Shift ${e.shift}`, e.operator, e.remarks].filter(Boolean).join(" · ") || "Production entry";
-    await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Production',$4,$5,$6,$7)",
-      [day, log.product_id, qty, batch, ref, note, by]);
-    for (const b of await query("SELECT component_id, qty_per FROM product_bom WHERE product_id = $1", [log.product_id]))
-      await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Consumed',$4,$5,$6,$7)",
-        [day, b.component_id, -Math.round(Number(b.qty_per) * qty * 1000) / 1000, batch, ref, note, by]);
-    await query("UPDATE production_logs SET log_date = $1, qty = $2, shift = $3, operator = $4, remarks = $5, batch = $6 WHERE id = $7",
-      [day, qty, e.shift || null, e.operator || null, e.remarks || null, batch, log.id]);
+    await writeProductionMoves(query, { batch, day, product_id: log.product_id, qty, rejected, line_id: log.line_id, ref: old.ref || "Daily production",
+      note: productionNote(e), by: old.created_by || c.user!.id });
+    await query("UPDATE production_logs SET log_date = $1, qty = $2, rejected = $3, shift = $4, operator = $5, remarks = $6, batch = $7 WHERE id = $8",
+      [day, qty, rejected, e.shift || null, e.operator || null, e.remarks || null, batch, log.id]);
   });
   return json({ ok: true });
+});
+
+// ---------------------------------------------------------------- stock check (one-time cleanup of old data, Admin only)
+const requireAdmin = (c: Ctx) => { if (c.user?.role !== "Admin") fail(403, "Only the Admin can use Stock check."); };
+const DOC_ITEMS = `string_agg(p.code || ' x ' || l.qty, ', ' ORDER BY l.line_no)`;
+
+route("GET", "/api/stock-check", async (c) => {
+  requireAdmin(c);
+  // 1. goods received twice: a GRN not yet billed + a vendor invoice of the same vendor, not made from a GRN, with a same item
+  const doubleIn = await q(`WITH g AS (SELECT d.id, d.ref_no, d.party_id, d.party_name, d.doc_date, ${DOC_ITEMS} AS items, array_agg(l.product_id) AS pids
+        FROM documents d JOIN document_lines l ON l.document_id = d.id JOIN products p ON p.id = l.product_id
+        WHERE d.doc_type = 'grn' AND d.status <> 'Cancelled' AND NOT EXISTS (SELECT 1 FROM documents x WHERE x.parent_id = d.id AND x.status <> 'Cancelled') GROUP BY d.id),
+      v AS (SELECT d.id, d.ref_no, d.doc_no, d.party_id, d.party_name, d.doc_date, ${DOC_ITEMS} AS items, array_agg(l.product_id) AS pids
+        FROM documents d JOIN document_lines l ON l.document_id = d.id JOIN products p ON p.id = l.product_id LEFT JOIN documents par ON par.id = d.parent_id
+        WHERE d.doc_type = 'vendor_invoice' AND d.status <> 'Cancelled' AND COALESCE(par.doc_type, '') <> 'grn' GROUP BY d.id)
+    SELECT g.id AS grn_id, g.ref_no AS grn_ref, to_char(g.doc_date, 'YYYY-MM-DD') AS grn_date, g.items AS grn_items,
+      v.id AS vinv_id, v.ref_no AS vinv_ref, v.doc_no AS bill_no, to_char(v.doc_date, 'YYYY-MM-DD') AS vinv_date, v.items AS vinv_items, v.party_name AS party, v.pids <@ g.pids AS can_link
+    FROM g JOIN v ON ((g.party_id IS NOT NULL AND g.party_id = v.party_id) OR LOWER(g.party_name) = LOWER(v.party_name)) AND g.pids && v.pids
+    ORDER BY g.doc_date, g.id, v.doc_date LIMIT 200`);
+  // 2. goods dispatched twice: an open challan not invoiced + an invoice of the same customer, not made from a challan, with a same item
+  const doubleOut = await q(`WITH dc AS (SELECT d.id, d.ref_no, d.party_id, d.doc_date, ${DOC_ITEMS} AS items, array_agg(l.product_id) AS pids
+        FROM documents d JOIN document_lines l ON l.document_id = d.id JOIN products p ON p.id = l.product_id
+        WHERE d.doc_type = 'delivery_challan' AND d.status <> 'Cancelled' AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.challan_id = d.id AND i.status <> 'Cancelled') GROUP BY d.id),
+      inv AS (SELECT i.id, i.inv_no, i.customer_id, i.inv_date, string_agg(p.code || ' x ' || l.qty, ', ' ORDER BY l.line_no) AS items, array_agg(l.product_id) AS pids
+        FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id JOIN products p ON p.id = l.product_id
+        WHERE i.status <> 'Cancelled' AND i.challan_id IS NULL GROUP BY i.id)
+    SELECT dc.id AS dc_id, dc.ref_no AS dc_ref, to_char(dc.doc_date, 'YYYY-MM-DD') AS dc_date, dc.items AS dc_items,
+      inv.id AS inv_id, inv.inv_no, to_char(inv.inv_date, 'YYYY-MM-DD') AS inv_date, inv.items AS inv_items, cu.name AS party, inv.pids <@ dc.pids AS can_link
+    FROM dc JOIN inv ON inv.customer_id = dc.party_id AND dc.pids && inv.pids LEFT JOIN customers cu ON cu.id = inv.customer_id
+    ORDER BY dc.doc_date, dc.id, inv.inv_date LIMIT 200`);
+  // 3. production made for an order with its own parts, whose material came off by the product's BOM
+  const logs = await q(`SELECT g.id, to_char(g.log_date, 'YYYY-MM-DD') AS log_date, g.qty, COALESCE(g.rejected, 0) AS rejected, g.line_id, g.product_id, g.batch,
+      p.code, p.name, d.doc_no AS order_no
+    FROM production_logs g JOIN production_plan_lines l ON l.id = g.line_id JOIN products p ON p.id = g.product_id JOIN documents d ON d.id = l.order_id
+    WHERE EXISTS (SELECT 1 FROM document_lines dl WHERE dl.document_id = l.order_id AND dl.product_id = l.product_id AND dl.parts IS NOT NULL)
+    ORDER BY g.log_date, g.id LIMIT 500`);
+  const production: any[] = [];
+  for (const g of logs) {
+    const used = Number(g.qty) + Number(g.rejected);
+    const should = (await materialFor(q, g.product_id, g.line_id)).map((b) => ({ id: b.component_id, qty: Math.round(b.qty_per * used * 1000) / 1000 }));
+    const was = (await q("SELECT product_id AS id, -qty AS qty FROM stock_moves WHERE batch = $1 AND kind = 'Consumed'", [g.batch])).map((r: any) => ({ id: Number(r.id), qty: Number(r.qty) }));
+    const key = (l: any[]) => l.map((x) => `${x.id}:${x.qty}`).sort().join(",");
+    if (key(should) === key(was)) continue;
+    const codes = new Map((await q("SELECT id, code FROM products WHERE id = ANY($1)", [[...should, ...was].map((x) => x.id)])).map((r: any) => [Number(r.id), r.code]));
+    const txt = (l: any[]) => l.map((x) => `${codes.get(x.id)} ${fmtQty(x.qty)}`).join(", ") || "nothing";
+    production.push({ ...g, qty: Number(g.qty), was: txt(was), should: txt(should) });
+  }
+  // 4. invoice lines with no item (stock never went down for them)
+  const noItem = await q(`SELECT l.id, i.id AS inv_id, i.inv_no, to_char(i.inv_date, 'YYYY-MM-DD') AS inv_date, cu.name AS party, l.description, l.material_code, l.part_no, l.qty, l.uom
+    FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id LEFT JOIN customers cu ON cu.id = i.customer_id
+    WHERE l.product_id IS NULL AND i.status <> 'Cancelled' ORDER BY i.inv_date, i.id, l.line_no LIMIT 300`);
+  // 5. items below zero
+  const negative = await q(`SELECT p.id, p.code, p.name, p.category, p.uom, f.balance FROM products p JOIN (${STOCK_SUM}) f ON f.product_id = p.id
+    WHERE f.balance < -0.0005 AND p.category <> 'SV' ORDER BY p.code`);
+  const products = await q("SELECT id, code, name, category FROM products WHERE active = 1 ORDER BY code");
+  return json({ doubleIn, doubleOut, production, noItem: noItem.map((r) => ({ ...r, qty: Number(r.qty) })), negative: negative.map((r) => ({ ...r, balance: Number(r.balance) })), products });
+});
+
+route("POST", "/api/stock-check/link-in", async (c) => {
+  requireAdmin(c);
+  const grn = await one("SELECT id, parent_id FROM documents WHERE id = $1 AND doc_type = 'grn'", [num(c.body.grn_id)]);
+  const vinv = await one("SELECT id, parent_id FROM documents WHERE id = $1 AND doc_type = 'vendor_invoice'", [num(c.body.vinv_id)]);
+  if (!grn || !vinv) fail(404, "GRN or vendor invoice not found.");
+  const extraIn = await one(`SELECT 1 FROM document_lines v WHERE v.document_id = $1 AND v.product_id IS NOT NULL
+    AND v.product_id NOT IN (SELECT product_id FROM document_lines WHERE document_id = $2 AND product_id IS NOT NULL) LIMIT 1`, [vinv.id, grn.id]);
+  if (extraIn) fail(400, "The vendor invoice has items that are not on the GRN, so linking would drop them from stock. Correct the documents by hand.");
+  await tx(async (query) => {
+    await query("UPDATE documents SET parent_id = $1 WHERE id = $2", [grn.id, vinv.id]); // the invoice now bills the GRN: stock counts the GRN only
+    await refreshStatus(query, grn.id);
+    for (const pid of [grn.parent_id, vinv.parent_id]) if (pid) await refreshStatus(query, pid);
+  });
+  return json({ ok: true });
+});
+
+route("POST", "/api/stock-check/link-out", async (c) => {
+  requireAdmin(c);
+  const dc = await one("SELECT id, parent_id FROM documents WHERE id = $1 AND doc_type = 'delivery_challan'", [num(c.body.dc_id)]);
+  const inv = await one("SELECT id, customer_po_id FROM invoices WHERE id = $1", [num(c.body.inv_id)]);
+  if (!dc || !inv) fail(404, "Challan or invoice not found.");
+  const extraOut = await one(`SELECT 1 FROM invoice_lines l WHERE l.invoice_id = $1 AND l.product_id IS NOT NULL
+    AND l.product_id NOT IN (SELECT product_id FROM document_lines WHERE document_id = $2 AND product_id IS NOT NULL) LIMIT 1`, [inv.id, dc.id]);
+  if (extraOut) fail(400, "The invoice has items that are not on the challan, so linking would drop them from stock. Correct the documents by hand.");
+  await tx(async (query) => {
+    await query("UPDATE invoices SET challan_id = $1, customer_po_id = COALESCE(customer_po_id, $2) WHERE id = $3", [dc.id, dc.parent_id, inv.id]); // stock counts the challan only
+    await refreshStatus(query, dc.id);
+    for (const pid of [dc.parent_id, inv.customer_po_id]) if (pid) await refreshStatus(query, pid);
+  });
+  return json({ ok: true });
+});
+
+route("POST", "/api/stock-check/recalc", async (c) => {
+  requireAdmin(c);
+  const log = await one("SELECT id, line_id, product_id, batch, to_char(log_date, 'YYYY-MM-DD') AS day, qty, COALESCE(rejected, 0) AS rejected FROM production_logs WHERE id = $1", [num(c.body.log_id)]);
+  if (!log || !log.batch) fail(404, "Production entry not found.");
+  await tx(async (query) => {
+    const old = (await query("SELECT ref, notes, created_by FROM stock_moves WHERE batch = $1 AND kind = 'Production' LIMIT 1", [log.batch]))[0] || {};
+    await query("DELETE FROM stock_moves WHERE batch = $1", [log.batch]);
+    await writeProductionMoves(query, { batch: log.batch, day: log.day, product_id: log.product_id, qty: Number(log.qty), rejected: Number(log.rejected), line_id: log.line_id,
+      ref: old.ref || "Daily production", note: old.notes || "Production entry", by: old.created_by || c.user!.id });
+  });
+  return json({ ok: true });
+});
+
+route("POST", "/api/stock-check/set-item", async (c) => {
+  requireAdmin(c);
+  const pid = num(c.body.product_id) || fail(400, "Pick the item.");
+  const r = await one("UPDATE invoice_lines SET product_id = $1 WHERE id = $2 AND product_id IS NULL RETURNING id", [pid, num(c.body.line_id)]);
+  if (!r) fail(404, "Line not found, or it already has an item.");
+  return json({ ok: true });
+});
+
+route("POST", "/api/stock-check/count", async (c) => {
+  requireAdmin(c);
+  const pid = num(c.body.product_id) || fail(400, "Item missing.");
+  const counted = num(c.body.counted);
+  if (counted === null || counted < 0) fail(400, "Type the quantity you counted (0 or more).");
+  const now = (await stockOf(q, [pid])).get(pid)?.balance || 0;
+  const diff = Math.round((counted - now) * 1000) / 1000;
+  if (diff) await q("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Adjustment',$4,'Stock check',$5,$6)",
+    [todayIso(), pid, diff, randomUUID().slice(0, 8), `Physical count ${fmtQty(counted)} (was ${fmtQty(now)} in the ERP)`, c.user!.id]);
+  return json({ ok: true, diff });
 });
 
 /** This week's plan if there is one, else this month's: for the dashboards. */
@@ -2976,6 +3312,7 @@ export default async (req: Request, _context?: Context) => {
     }
     return json({ error: "Not found" }, 404);
   } catch (e: any) {
+    if (e instanceof WarnError) return json({ error: e.message, warnings: e.warnings }, 409);
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
     console.error(e);
     return json({ error: "Something went wrong on the server. Please try again." }, 500);

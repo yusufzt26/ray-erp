@@ -101,6 +101,10 @@ ok((await p.$$("#boxes tr")).length === 4, "auto boxes: 500 + 300 + 2x1000");
 ok((await p.textContent("#sum")).includes("CGST"), "same state (27) -> CGST+SGST");
 await p.screenshot({ path: join(SHOTS, "invoice_form.png"), fullPage: true });
 await p.click("button:has-text('Save invoice')");
+// nothing is in stock yet: the stock check lists it, and Save anyway goes ahead
+await p.waitForSelector(".warnmodal");
+ok((await p.textContent(".warnmodal")).includes("only 0 in stock"), "stock check warns before an invoice takes stock below zero");
+await p.click(".warnmodal button:has-text('Save anyway')");
 await p.waitForSelector("text=R/26-005 saved", { timeout: 15000 });
 ok(await p.isVisible("text=ORIGINAL FOR RECIPIENT"), "print view shows original copy");
 const words = await p.textContent(".inv-page");
@@ -464,7 +468,7 @@ ok(Number((await getJ("/api/stock")).rows.find((r) => r.id === 2).balance) === r
 {
   const XLSX = require("xlsx");
   const post = (path, body) => p.evaluate(async ([u, bd]) => (await fetch(u, { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "ray-erp" }, body: JSON.stringify(bd) })).json(), [path, body]);
-  const inv = await post("/api/invoices/save", { inv_date: "2026-11-01", customer_id: 1, lines: [{ description: "Pipe", hsn: "87089900", uom: "NOS", qty: 20, rate: 100 }] });
+  const inv = await post("/api/invoices/save", { inv_date: "2026-11-01", customer_id: 1, confirm_warnings: true, lines: [{ product_id: 1, description: "Pipe", hsn: "87089900", uom: "NOS", qty: 20, rate: 100 }] });
   const open = (await getJ("/api/bills/in?party=1")).rows.filter((b) => b.balance > 0.5);
   const target = open.find((b) => b.id === inv.id);
   const custName = (await getJ("/api/m/customers/1")).row.name.toUpperCase();
@@ -776,7 +780,7 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
   const inv = (await getJ("/api/invoices")).rows.find((r) => r.status !== "Cancelled");
   { const so = (await getJ("/api/d/customer_po")).rows.find((r) => r.doc_no);
     const soDoc = (await getJ("/api/d/customer_po/" + so.id)).doc;
-    const bad = await post("/api/invoices/save", { customer_id: soDoc.party_id, inv_date: "2026-11-19", customer_po_id: so.id, po_no: "WRONG-99999", lines: [{ description: "x", qty: 1, rate: 1 }] });
+    const bad = await post("/api/invoices/save", { customer_id: soDoc.party_id, inv_date: "2026-11-19", customer_po_id: so.id, po_no: "WRONG-99999", lines: [{ product_id: 1, description: "x", qty: 1, rate: 1 }] });
     ok(/does not match/.test(bad.error || ""), "invoice refused for a sales order with a different customer PO no " + JSON.stringify(bad));
     const dupSo = await post("/api/d/customer_po/save", { party_id: soDoc.party_id, doc_no: " " + soDoc.doc_no.toLowerCase().replace(/-/g, " ") + " ", lines: [{ description: "x", qty: 1, rate: 1 }] });
     ok(/already entered as sales order/.test(dupSo.error || ""), "same customer PO number refused for the same customer " + JSON.stringify(dupSo));

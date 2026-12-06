@@ -39,7 +39,11 @@ export function morePages(ctx) {
     ["Production", "Production done", "Finished / semi-finished goods made. You can also enter raw material used"],
     ["Issue", "Issue to shop floor", "Material taken out of the store for use"],
     ["Adjustment", "Correction (+ / −)", "Physical count differs: type +5 to add or -5 to reduce"],
+    ["Return", "Sales return", "Goods a customer sent back. Put the invoice number in Reference"],
+    ["Scrap", "Rejected / scrap", "Damaged or rejected stock written off"],
   ];
+
+  const KIND_NAME = { Return: "Sales return", Scrap: "Rejected / scrap" };
 
   async function stockList() {
     const p = params();
@@ -53,7 +57,7 @@ export function morePages(ctx) {
           <a class="btn" href="#/stock/moves">📋 Entries made</a>
           <button class="btn" id="exx">⬇ Excel</button><button class="btn" id="exc">⬇ CSV</button>
         </div></div>
-      <p class="muted small">Stock goes <b>up</b> with vendor invoices and stock entries, and goes <b>down</b> with sales invoices. Click an item to see its history.</p>
+      <p class="muted small">Stock goes <b>up</b> with GRNs, vendor invoices, production and sales returns, and goes <b>down</b> with delivery challans, sales invoices, material used in production and scrap. Click an item to see its history.</p>
       <form class="filters" id="flt">
         <input name="q" value="${h(qs)}" placeholder="Search item code, name, part no…">
         <select name="cat"><option value="">All categories</option>
@@ -86,7 +90,7 @@ export function morePages(ctx) {
       <div class="quick"><div class="tile"><b class="big ${balance < 0 ? "neg" : ""}">${qtyFmt(balance)}</b><span>${h(product.uom || "")} in stock now</span></div></div>
       <div class="scroll"><table class="grid">
         <tr><th>Date</th><th>What</th><th>Ref</th><th>Party / note</th><th class="num">In</th><th class="num">Out</th><th class="num">Balance</th></tr>
-        ${rows.map((r) => `<tr ${r.href ? `class="click" data-href="${r.href}"` : ""}><td>${dmy(r.day)}</td><td>${h(r.kind)}</td><td>${h(r.ref)}</td><td>${h(r.party)}</td>
+        ${rows.map((r) => `<tr ${r.href ? `class="click" data-href="${r.href}"` : ""}><td>${dmy(r.day)}</td><td>${h(KIND_NAME[r.kind] || r.kind)}</td><td>${h(r.ref)}</td><td>${h(r.party)}</td>
           <td class="num">${r.qty > 0 ? qtyFmt(r.qty) : ""}</td><td class="num">${r.qty < 0 ? qtyFmt(-r.qty) : ""}</td><td class="num"><b>${qtyFmt(r.balance)}</b></td></tr>`).join("")
           || '<tr><td colspan="7" class="muted">No movement yet.</td></tr>'}
       </table></div>`);
@@ -100,7 +104,7 @@ export function morePages(ctx) {
         <div class="actions"><a class="btn" href="#/stock">← Stock</a>${editable ? '<a class="btn primary" href="#/stock/entry">＋ Stock entry</a>' : ""}</div></div>
       <div class="scroll"><table class="grid">
         <tr><th>Date</th><th>Entry</th><th>Ref</th><th>Items (qty)</th><th>Note</th><th>By</th>${editable ? "<th></th>" : ""}</tr>
-        ${rows.map((r) => `<tr><td>${dmy(r.move_date)}</td><td>${h(r.kind || "Consumed")}</td><td>${h(r.ref)}</td><td>${h(r.items)}</td><td>${h(r.notes)}</td><td>${h(r.by_user)}</td>
+        ${rows.map((r) => `<tr><td>${dmy(r.move_date)}</td><td>${h(KIND_NAME[r.kind] || r.kind || "Consumed")}</td><td>${h(r.ref)}</td><td>${h(r.items)}</td><td>${h(r.notes)}</td><td>${h(r.by_user)}</td>
           ${editable ? `<td><button class="btn small" data-del="${h(r.batch)}">Delete</button></td>` : ""}</tr>`).join("")
           || `<tr><td colspan="7" class="muted">No entries yet.</td></tr>`}
       </table></div>`);
@@ -138,7 +142,7 @@ export function morePages(ctx) {
         </div>
         <div class="buttons"><button class="btn primary">Save entry</button><a class="btn" href="#/stock">Cancel</a></div>
       </form>`);
-    const titles = { Opening: "Items and quantity in stock", Production: "Items made", Issue: "Items taken out", Adjustment: "Items and correction (+ or −)" };
+    const titles = { Opening: "Items and quantity in stock", Production: "Items made", Issue: "Items taken out", Adjustment: "Items and correction (+ or −)", Return: "Items sent back by the customer", Scrap: "Items rejected or scrapped" };
     const sync = () => {
       const k = $("#f").kind.value;
       $("#cons").hidden = k !== "Production";

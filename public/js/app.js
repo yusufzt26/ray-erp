@@ -11,6 +11,7 @@ import { bankPages } from "./bank.js";
 import { planPages } from "./plan.js";
 import { proformaButton, proformaPages } from "./proforma.js";
 import { costingPages } from "./costing.js";
+import { stockCheckPage } from "./stockcheck.js";
 import { DASHBOARDS, renderBrief, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
 import { startUpdateCheck } from "./update.js";
@@ -42,8 +43,33 @@ async function api(method, path, body, raw = false) {
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== "/api/login") { S.user = null; location.hash = "#/login"; throw new ApiError(401, data); }
+  // Stock checks: the server lists what looks wrong (stock below zero, goods counted twice). Show it; "Save anyway" sends again.
+  if (res.status === 409 && Array.isArray(data.warnings) && body && typeof body === "object" && !raw && !body.confirm_warnings) {
+    if (await warnDialog(data.warnings)) return api(method, path, { ...body, confirm_warnings: true });
+    throw new ApiError(409, { error: "Not saved. Nothing was changed." });
+  }
   if (!res.ok) throw new ApiError(res.status, data);
   return data;
+}
+
+/** A box on the page (not a browser popup) listing stock warnings. Resolves true for "Save anyway". */
+function warnDialog(warnings) {
+  return new Promise((resolve) => {
+    const box = document.createElement("div");
+    box.className = "warnmodal";
+    box.innerHTML = `<div class="warnbox" role="alertdialog" aria-labelledby="wtitle">
+      <h2 id="wtitle">⚠️ Please check before saving</h2>
+      <ul>${warnings.map((w) => `<li>${h(w)}</li>`).join("")}</ul>
+      <div class="buttons"><button type="button" class="btn" data-a="0">← Go back and fix</button>
+        <button type="button" class="btn danger" data-a="1">Save anyway</button></div></div>`;
+    document.body.append(box);
+    box.querySelector("[data-a='0']").focus();
+    box.addEventListener("click", (e) => {
+      const a = e.target.closest("[data-a]")?.dataset.a;
+      if (a === undefined && e.target !== box) return;
+      box.remove(); resolve(a === "1");
+    });
+  });
 }
 
 const can = (module, level = "view") => LEVELS.indexOf(S.perms[module] || "none") >= LEVELS.indexOf(level);
@@ -93,7 +119,8 @@ function layout(body) {
       <a href="#/users" class="${on("#/users")}">🔑 Users</a>
       <a href="#/permissions" class="${on("#/permissions")}">🛡️ Role Permissions</a>
       ${S.user.role === "Admin" ? `<a href="#/settings" class="${on("#/settings")}">⚙️ Company Settings</a>
-        <a href="#/load-data" class="${on("#/load-data")}">📂 Load Old Records</a>` : ""}` : ""}`;
+        <a href="#/load-data" class="${on("#/load-data")}">📂 Load Old Records</a>
+        <a href="#/stock-check" class="${on("#/stock-check")}">🩺 Stock check</a>` : ""}` : ""}`;
   document.body.innerHTML = `
     <header class="top">
       <button class="menu-btn" aria-label="Menu" onclick="document.body.classList.toggle('nav-open')">☰</button>
@@ -1128,6 +1155,7 @@ pages.notFound = () => layout(`<h1>Page not found</h1><p><a class="btn" href="#/
 
 const more = morePages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
 const costing = costingPages({ api, layout, $ });
+const stockCheck = stockCheckPage({ api, layout, flash, $$, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
 const bank = bankPages({ api, layout, can, flash, $, $$, errorBox, busy });
 const plan = planPages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden(), bomCard: (p, ed) => more.bomCard(p, ed) });
 const pf = proformaPages({ api, layout, can, flash, $, $$, errorBox, busy, route, get S() { return S; }, forbidden: () => pages.forbidden() });
@@ -1210,6 +1238,7 @@ async function routeInner() {
       return p[1] === "expenses" ? await bank.expenses() : await bank.bank();
     }
     if (p[0] === "load-data") return await more.loadData();
+    if (p[0] === "stock-check") return await stockCheck();
     if (p[0] === "costing") {
       if (!can("costing")) return pages.forbidden();
       if (p[1] === "invoice" && p[2]) return await costing.invoice(p[2]);
