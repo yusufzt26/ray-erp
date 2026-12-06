@@ -764,3 +764,15 @@ span.nowrap { white-space: nowrap; }
   html[data-theme="dark"] .modtabs a.on { background: var(--soft-2); border-color: #7bb8ee; }
 }
 table.master select.madein { min-width: 10.5rem; }
+/* material / parts needed: one card per item on a phone, stock and short in view */
+@media (max-width: 760px) {
+  .grid.needtable, .grid.needtable tbody, .grid.needtable tr, .grid.needtable td { display: block; }
+  .grid.needtable tr:has(th) { display: none; }
+  .grid.needtable tr[data-href] { display: grid; grid-template-columns: repeat(4, auto); gap: .3rem .6rem; padding: .6rem .5rem; border-top: 1px solid var(--line); }
+  .grid.needtable tr[data-href] td { border: 0; padding: 0; text-align: left !important; }
+  .grid.needtable td.nitem, .grid.needtable td.nshort { grid-column: 1 / -1; }
+  .grid.needtable td.nshort .nowrap { white-space: normal; }
+  .grid.needtable tr.isshort[data-href] { background: var(--err); }
+  .grid.needtable tr.isshort td { background: transparent; }
+  .grid.needtable td[data-label]::before { content: attr(data-label); display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+}
