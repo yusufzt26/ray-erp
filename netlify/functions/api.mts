@@ -1459,7 +1459,7 @@ route("GET", "/api/production", async (c) => {
   for (const r of await q(PLAN_TOTALS_SQL + " WHERE pl.period = $2 AND pl.start_date = $3 GROUP BY pl.id", [todayIso(), period, start]))
     modules[r.module] = { status: r.status, rows: Number(r.lines), planned: Number(r.planned), done: Number(r.done) };
   const others = await q(PLAN_TOTALS_SQL + " WHERE pl.module = $2 GROUP BY pl.id ORDER BY pl.start_date DESC, pl.period LIMIT 12", [todayIso(), mod]);
-  return json({ period, start, end, today: todayIso(), plan, lines, module: mod, modules, made_in, others, needs: lines.length ? await planNeeds(lines) : null });
+  return json({ period, start, end, today: todayIso(), plan, lines, module: mod, modules, made_in, others, needs: lines.length ? await otherModuleLeft(plan?.id ?? null, await planNeeds(lines)) : null });
 });
 
 /** Working hours (qty x cycle time) and material a plan needs, against stock now. Material goes down every level:
@@ -1556,6 +1556,33 @@ async function customerDemand() {
   }
   return rows;
 }
+
+/** Parts the other module's plan of the same week / month is still to make (e.g. formed pipes for an assembly plan):
+ * shown beside a part that stock does not cover. */
+async function otherModuleLeft(planId: number | null, needs: any) {
+  if (!planId || !needs) return needs;
+  const rows = await q(`SELECT l.product_id, SUM(GREATEST(0, l.planned_qty - COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0))) AS left
+    FROM production_plans me JOIN production_plans o ON o.period = me.period AND o.start_date = me.start_date AND o.module <> me.module
+    JOIN production_plan_lines l ON l.plan_id = o.id WHERE me.id = $1 GROUP BY l.product_id`, [planId]);
+  const mod = (await one("SELECT module FROM production_plans WHERE id = $1", [planId]))?.module;
+  for (const m of needs.materials) {
+    const r = rows.find((x) => Number(x.product_id) === Number(m.id));
+    if (r && Number(r.left) > 0) { m.other_plan_left = Number(r.left); m.other_module = mod === "AS" ? "Pipe forming" : "Assembly"; }
+  }
+  return needs;
+}
+
+/** Parts / material the rows being typed on the plan page need, against stock now (nothing saved). */
+route("POST", "/api/production/needs", async (c) => {
+  require(c, "production");
+  const rows = (Array.isArray(c.body.lines) ? c.body.lines : []).slice(0, 300)
+    .map((l: any) => ({ product_id: num(l.product_id), planned_qty: num(l.planned_qty) || 0, done: Math.max(0, num(l.done) || 0), order_id: num(l.order_id) }))
+    .filter((l: any) => l.product_id && l.planned_qty > 0);
+  if (!rows.length) return json({ needs: null });
+  const info = await q("SELECT id, code, cycle_time FROM products WHERE id = ANY($1)", [rows.map((l: any) => l.product_id)]);
+  const lines = rows.map((l: any) => { const p = info.find((x) => x.id === l.product_id); return { ...l, code: p?.code || "", cycle_time: p?.cycle_time }; });
+  return json({ needs: await otherModuleLeft(num(c.body.plan_id), await planNeeds(lines)) });
+});
 
 route("GET", "/api/production/demand", async (c) => {
   require(c, "production");

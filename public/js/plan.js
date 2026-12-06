@@ -409,7 +409,25 @@ export function planPages(ctx) {
         <label class="full">Note for the floor <textarea name="plan_notes" rows="2">${h(plan.notes || "")}</textarea></label>
         <div class="buttons"><button class="btn primary">💾 Save plan</button><a class="btn" href="${back}">Cancel</a>
           <button type="button" class="btn" id="del" style="margin-left:auto">🗑 Delete plan</button></div>
-      </form>`);
+      </form>
+      <div id="pneeds"></div>`);
+    // parts this plan needs and whether stock has them, worked out again as rows are typed (BOM x planned qty, all levels)
+    const doneOf = new Map(lines.map((l) => [String(l.id), Number(l.done) || 0]));
+    let needT = 0, needSeq = 0;
+    const drawNeeds = async () => {
+      const seq = ++needSeq;
+      const rows = $$("#rows tr").map((tr) => ({ product_id: $("[name=product_id]", tr).value, planned_qty: $("[name=planned_qty]", tr).value,
+        order_id: $("[name=order_id]", tr).value, done: doneOf.get(tr.dataset.id) || 0 })).filter((r) => r.product_id && Number(r.planned_qty) > 0);
+      let n = null;
+      try { if (rows.length) n = (await api("POST", "/api/production/needs", { plan_id: plan.id, lines: rows })).needs; } catch { return; }
+      if (seq !== needSeq) return;
+      $("#pneeds").innerHTML = n ? needsBlock(n, word, null, `${plan.module === "AS" ? "Parts" : "Material"} needed for this ${modWord} plan · stock check`)
+        : `<p class="card muted">Add products and quantities above: the ${plan.module === "AS" ? "parts" : "material"} they need and the stock check show here.</p>`;
+      $$("#pneeds tr[data-href]").forEach((tr) => (tr.onclick = () => window.open(tr.dataset.href, "_blank")));
+    };
+    const needsSoon = () => { clearTimeout(needT); needT = setTimeout(drawNeeds, 350); };
+    ["input", "change", "click"].forEach((ev) => $("#f").addEventListener(ev, needsSoon)); // typing, picking, ✕ remove, add / copy rows
+    drawNeeds();
     $("#add").onclick = () => $("#rows").insertAdjacentHTML("beforeend", row());
     $("#f").addEventListener("click", (e) => { if (e.target.classList.contains("rm")) e.target.closest("tr").remove(); });
     $("#copy").onclick = async (e) => {
@@ -590,12 +608,12 @@ export function planPages(ctx) {
   }
 
   /** "What this plan needs": working hours and RM / BOP against stock now. */
-  function needsBlock(n, word, planId) {
+  function needsBlock(n, word, planId, title) {
     if (!n) return "";
     const shifts = n.hoursLeft ? Math.ceil((n.hoursLeft / 8) * 10) / 10 : 0;
     const short = n.materials.filter((m) => m.short > 0);
     return `<section class="needs card">
-      <h2>What this ${word}'s plan needs</h2>
+      <h2>${title ? h(title) : `What this ${word}'s plan needs`}</h2>
       <div class="kpis">
         <div class="kpi"><span>Working hours, full plan</span><b>${qtyFmt(n.hoursPlan)} h</b><small>planned qty × cycle time</small></div>
         <div class="kpi ${n.hoursLeft ? "info" : ""}"><span>Hours still to run</span><b>${qtyFmt(n.hoursLeft)} h</b><small>${shifts ? `≈ ${qtyFmt(shifts)} shifts of 8 h` : "nothing left"}</small></div>
@@ -605,10 +623,10 @@ export function planPages(ctx) {
       ${n.noBom.length ? `<p class="small warnline">🧾 No material per piece for ${h(n.noBom.join(", "))}, so the list below leaves them out. <a href="#/production/master">Set it in Production master</a>.</p>` : ""}
       ${n.materials.length ? `<div class="scroll"><table class="grid mini needtable">
         <tr><th>Material / sub-assembly</th><th>Type</th><th class="num">For full plan</th><th class="num">Still needed</th><th class="num">In stock</th><th class="num">Short</th></tr>
-        ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""} ${m.sub ? "subrow" : ""} lvl${Math.min(3, m.level || 1)}" data-href="#/stock/${m.id}"><td><b>${h(m.code)}</b> · ${h(m.name)}${m.sub ? '<span class="subtag">sub-assembly</span>' : ""}${(m.level || 1) > 1 ? '<span class="muted small"> (inside a sub-assembly)</span>' : ""}</td><td>${h(m.category)}</td>
+        ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""} ${m.sub ? "subrow" : ""} lvl${Math.min(3, m.level || 1)}" data-href="#/stock/${m.id}"><td><b>${h(m.code)}</b> · ${h(m.name)}${m.sub ? `<span class="subtag">${m.category === "CP" ? "child part" : "sub-assembly"}</span>` : ""}${(m.level || 1) > 1 ? '<span class="muted small"> (inside a sub-assembly)</span>' : ""}</td><td>${h(m.category)}</td>
           <td class="num">${qtyFmt(m.need_plan)}</td><td class="num">${qtyFmt(m.need_left)} <span class="muted small">${h(m.uom || "")}</span></td>
           <td class="num ${m.stock < 0 ? "neg" : ""}">${qtyFmt(m.stock)}</td>
-          <td class="num">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}${m.sub && m.short > 0 && planId ? `<div><button type="button" class="btn small addsub" data-product_id="${m.id}" data-qty="${m.short}" title="Add a plan row to make it">＋ Add to plan</button></div>` : ""}</td></tr>`).join("")}
+          <td class="num">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}${m.short > 0 && m.other_plan_left ? `<div class="small nowrap ${m.other_plan_left >= m.short ? "covered" : "muted"}">${h(m.other_module)} plan: ${qtyFmt(m.other_plan_left)} still to make${m.other_plan_left >= m.short ? " ✓" : ""}</div>` : ""}${m.sub && m.short > 0 && planId ? `<div><button type="button" class="btn small addsub" data-product_id="${m.id}" data-qty="${m.short}" title="Add a plan row to make it">＋ Add to plan</button></div>` : ""}</td></tr>`).join("")}
       </table></div>` : ""}
       ${n.materials.some((m) => m.sub) ? '<p class="muted small">Sub-assemblies are taken from stock first. Only the pieces still to make add their own material, shown under them.</p>' : ""}
     </section>`;
