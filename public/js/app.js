@@ -15,6 +15,7 @@ import { stockCheckPage } from "./stockcheck.js";
 import { DASHBOARDS, renderBrief, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
 import { startUpdateCheck } from "./update.js";
+import { mountSearch, searchHtml } from "./search.js";
 import { bellHtml, forgetDevice, homeBanner, mountBell, startNotifications, stopNotifications, wireHomeBanner } from "./notify.js";
 
 // ------------------------------------------------------------------ helpers
@@ -125,6 +126,7 @@ function layout(body) {
     <header class="top">
       <button class="menu-btn" aria-label="Menu" onclick="document.body.classList.toggle('nav-open')">☰</button>
       <a class="brand" href="#/"><img src="/mark.png?v=2" alt=""> ${h(S.settings.company_name || "Ray Precicomp")} <span>ERP</span></a>
+      ${searchHtml()}
       ${themeBtnHtml()}
       ${bellHtml()}
       <div class="who">${h(S.user.full_name)} · <b>${h(S.user.role)}</b> · <a href="#/password">Password</a> · <a href="#" id="logout">Log out</a></div>
@@ -134,6 +136,7 @@ function layout(body) {
   shownFlashes = flashes; flashes = [];
   addInstallButton();
   mountBell();
+  mountSearch({ can, S, api });
   mountThemeBtn((t) => { if (S.user) S.user.theme = t; api("PUT", "/api/me/theme", { theme: t }).catch(() => {}); });
   $("#logout").onclick = async (e) => { e.preventDefault(); await forgetDevice(); stopNotifications(); await api("POST", "/api/logout", {}); S.user = null; location.hash = "#/login"; };
 }

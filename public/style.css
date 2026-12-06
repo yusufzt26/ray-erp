@@ -748,3 +748,39 @@ span.nowrap { white-space: nowrap; }
 .toast button { background: none; border: 0; color: #fff; font-size: 1rem; cursor: pointer; }
 .bomhint { border-left: 3px solid var(--brand-2); }
 @media print { .toast { display: none; } }
+
+/* Quick search in the top bar (search.js). PC: always-visible box. Phone: 🔍 button opens a full-width bar. */
+.gs { flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; }
+.gs-box { position: relative; width: 100%; max-width: 520px; display: flex; align-items: center; }
+.gs-box input { width: 100%; border: 1px solid transparent; border-radius: 8px; padding: .42rem 2.2rem .42rem 2.1rem; font: inherit; font-size: .95rem; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235f6f80' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20l-3.5-3.5'/%3E%3C/svg%3E") no-repeat .7rem center; color: #1d3449; }
+.gs-box input::-webkit-search-cancel-button { display: none; }
+.gs-box input:focus { outline: 2px solid #5aa0e0; outline-offset: 0; }
+.gs-key { position: absolute; right: .55rem; font: 12px system-ui, sans-serif; color: #5f6f80; background: #eef3f8; border: 1px solid #cfd9e3; border-radius: 4px; padding: 0 5px; pointer-events: none; }
+.gs-box input:focus ~ .gs-key { display: none; }
+.gs-open, .gs-back { display: none; background: transparent; border: 0; color: #fff; font-size: 1.15rem; line-height: 1; padding: .3rem .4rem; cursor: pointer; border-radius: 8px; }
+.gs-drop { position: absolute; left: 0; right: 0; top: calc(100% + 6px); background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.22); padding: .3rem 0; z-index: 30; max-height: min(70vh, 560px); overflow-y: auto; }
+.gs-g { font-size: .72rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: .45rem 1rem .15rem; }
+.top .gs-r { display: flex; align-items: center; gap: .55rem; padding: .4rem 1rem; color: var(--ink); text-decoration: none; }
+.gs-r .gs-i { width: 1.3rem; text-align: center; flex: none; }
+.gs-r .gs-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gs-r small { margin-left: auto; padding-left: .6rem; color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.top .gs-r:hover { background: rgba(27,101,166,.07); }
+.gs-r.sel { background: #e1ebf5; box-shadow: inset 3px 0 0 var(--brand-2); }
+.gs-none { padding: .6rem 1rem; color: var(--muted); }
+@media (max-width: 760px) {
+  .gs { flex: 0 0 auto; margin-left: auto; }
+  .gs ~ .theme-btn, .gs ~ .bell { margin-left: 0; }
+  .gs-open { display: block; }
+  .gs-box { display: none; }
+  .gs-key { display: none; }
+  body.gs-on .gs-box { display: flex; position: absolute; left: 0; right: 0; top: 0; bottom: 0; max-width: none; background: var(--brand); padding: 0 .6rem 0 .3rem; gap: .3rem; z-index: 20; }
+  body.gs-on .gs-back { display: block; }
+  .gs-drop { position: fixed; left: .4rem; right: .4rem; top: 46px; max-height: calc(100vh - 60px); }
+  .gs-r small { display: none; }
+}
+@media screen { html[data-theme="dark"] .gs-r.sel { background: #22384d; } html[data-theme="dark"] .top .gs-r:hover { background: rgba(140,196,255,.08); } }
+@media print { .gs { display: none !important; } }
+@media screen { html[data-theme="dark"] .top .gs-box input { background: #0f1b27 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239fb2c4' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20l-3.5-3.5'/%3E%3C/svg%3E") no-repeat .7rem center; color: #e6edf3; border-color: #2c4258; } html[data-theme="dark"] .gs-key { background: #1b2a39; color: #9fb2c4; border-color: #2c4258; } }
+@media (max-width: 760px) { .top:has(.gs) { gap: .35rem; } .gs-open { padding: .3rem .3rem; } }
+@media (max-width: 420px) { .top:has(.gs) .brand span { display: none; } }
+@media (max-width: 370px) { .top:has(.gs) .brand { font-size: .98rem; } }
