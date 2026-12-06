@@ -135,11 +135,11 @@ export function planPages(ctx) {
         ${!released ? `<p class="small">${editable ? "Draft: check the rows, then press <b>Release plan</b> to log production against it." : "Draft: the planner is still working on this plan."}</p>` : ""}
         ${plan.notes ? `<p class="small">📝 ${h(plan.notes)}</p>` : ""}
       </div>
+      ${entryBar}
       <div class="scroll"><table class="grid plan">
         <tr><th>#</th><th>Product</th><th>Target</th><th>Sales order</th><th class="num">Planned</th><th class="num">Done</th><th class="num">Balance</th><th class="num">Hours left</th><th>Progress</th><th>Status</th><th></th></tr>
         ${rows || `<tr><td colspan="11" class="muted">No rows yet. ${editable ? `<a href="#/production/${plan.id}/edit">Add products</a>` : ""}</td></tr>`}
-      </table></div>
-      ${entryBar}`;
+      </table></div>`;
 
     // sub-tabs, so each part fits on one screen instead of one long page
     const shortN = d.needs ? d.needs.materials.filter((m) => m.short > 0).length : 0;
