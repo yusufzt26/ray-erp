@@ -776,3 +776,14 @@ table.master select.madein { min-width: 10.5rem; }
   .grid.needtable tr.isshort td { background: transparent; }
   .grid.needtable td[data-label]::before { content: attr(data-label); display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 }
+
+/* buying what is short */
+.buyline { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .25rem .4rem; align-items: center; justify-content: flex-end; }
+.buyline select { font-size: .85rem; padding: .1rem .3rem; max-width: 16rem; }
+.buybar { margin-top: .6rem; }
+.suptable td.center { text-align: center; }
+.suptable select.wide { min-width: 14rem; }
+@media (max-width: 760px) { .buyline { justify-content: flex-start; } }
+.buyline label { display: inline-flex; gap: .3rem; align-items: center; margin: 0; font-weight: normal; }
+.buyline input[type=checkbox] { display: inline-block; width: auto; margin: 0; }
+.suptable input[name=vendor_part_no] { max-width: 9rem; }

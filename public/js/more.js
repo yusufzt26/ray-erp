@@ -555,6 +555,44 @@ export function morePages(ctx) {
   }
 
   // ============================================================== MATERIAL PER PIECE (on the product form)
+  /** Suppliers of a bought item: several, one preferred (suggested first when stock runs short). */
+  async function suppliersCard(product, editable) {
+    const { rows, vendors, on_order } = await api("GET", `/api/items/${product.id}/suppliers`);
+    const vOpts = (sel) => '<option value="">— pick supplier —</option>' + vendors.map((v) => `<option value="${v.id}" ${String(sel) === String(v.id) ? "selected" : ""}>${h(v.name)} (${h(v.code)})</option>`).join("");
+    const last = (r) => r.last_po ? `<a href="#/d/purchase_order/${r.last_po.id}">${h(r.last_po.ref)}</a> · ${r.last_po.date ? r.last_po.date.split("-").reverse().join("/") : ""}${r.last_po.rate != null ? ` · ₹ ${h(r.last_po.rate)}` : ""}` : '<span class="muted">—</span>';
+    const row = (r = {}) => `<tr><td><select name="vendor_id" class="wide">${vOpts(r.vendor_id)}</select></td>
+      <td><input name="vendor_part_no" value="${h(r.vendor_part_no || "")}" placeholder="their code"></td>
+      <td><input name="rate" inputmode="decimal" class="qty" value="${r.rate ?? ""}" placeholder="₹"></td>
+      <td><input name="lead_days" inputmode="numeric" class="qty" value="${r.lead_days ?? ""}" placeholder="days"></td>
+      <td class="center"><input type="radio" name="preferred" ${r.preferred ? "checked" : ""} title="Preferred supplier"></td>
+      <td class="small nowrap">${r.vendor_id ? last(r) : ""}</td>
+      <td>${editable ? '<button type="button" class="rm" title="Remove">✕</button>' : ""}</td></tr>`;
+    $("main").insertAdjacentHTML("beforeend", `
+      <form id="sup" class="card"><h2>🏭 Suppliers <small class="muted">(we buy this item)</small></h2>
+        <p class="muted small">Who you buy <b>${h(product.code)}</b> from. Mark one ⭐ <b>preferred</b>: when a production plan is short of it, the ERP suggests that supplier and makes the purchase order.
+          Add more suppliers to compare rates and lead times.${on_order ? ` <b>On order now: ${h(on_order)} ${h(product.uom || "")}</b> on open purchase orders.` : ""}</p>
+        <div id="superr"></div>
+        <fieldset ${editable ? "" : "disabled"}><div class="scroll"><table class="lines suptable"><thead><tr><th>Supplier</th><th>Their part no</th><th>Rate ₹ / ${h(product.uom || "unit")}</th><th>Lead time (days)</th><th>⭐ Preferred</th><th>Last PO</th><th></th></tr></thead>
+          <tbody id="suplines">${rows.map(row).join("")}${editable && !rows.length ? row({ preferred: true }) : ""}</tbody></table></div></fieldset>
+        ${editable ? `<div class="bomacts"><button type="button" class="btn small" id="supadd">＋ Add supplier</button>
+          ${can("vendors", "edit") ? '<a class="btn small" href="#/m/vendors/new" target="_blank">＋ New vendor</a>' : ""}</div>
+          <div class="buttons"><button class="btn primary">💾 Save suppliers</button></div>` : ""}
+      </form>`);
+    if (!editable) return;
+    $("#supadd").onclick = () => $("#suplines").insertAdjacentHTML("beforeend", row({ preferred: !$$("#suplines tr").length }));
+    $("#sup").addEventListener("click", (e) => { if (e.target.classList.contains("rm")) e.target.closest("tr").remove(); });
+    $("#sup").onsubmit = async (e) => {
+      e.preventDefault();
+      const out = $$("#suplines tr").map((tr) => ({ vendor_id: $("[name=vendor_id]", tr).value, vendor_part_no: $("[name=vendor_part_no]", tr).value,
+        rate: $("[name=rate]", tr).value, lead_days: $("[name=lead_days]", tr).value, preferred: $("[name=preferred]", tr).checked })).filter((r) => r.vendor_id);
+      const btn = $("#sup button.primary");
+      busy(btn, true, "Saving…");
+      try { await api("PUT", `/api/items/${product.id}/suppliers`, { rows: out }); flash(out.length ? "Suppliers saved." : "Suppliers cleared."); $("#superr").innerHTML = ""; }
+      catch (err) { $("#superr").innerHTML = errorBox([err.message]); }
+      busy(btn, false);
+    };
+  }
+
   async function bomCard(product, editable) {
     const { lines, components } = await api("GET", `/api/bom/${product.id}`);
     const CAT_ORDER = ["SA", "CP", "RM", "BO", "CN", "PK", "FG"];
@@ -715,5 +753,5 @@ export function morePages(ctx) {
     };
   }
 
-  return { loadData, bomCard, stockList, stockItem, stockMoves, stockEntry, salesRegister, purchaseRegister, accounts, statement, payments, paymentForm };
+  return { loadData, bomCard, suppliersCard, stockList, stockItem, stockMoves, stockEntry, salesRegister, purchaseRegister, accounts, statement, payments, paymentForm };
 }

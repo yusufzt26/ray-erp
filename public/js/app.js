@@ -511,6 +511,7 @@ pages.masterForm = async (master, id) => {
     if (master === "products") $("#f [name=category]")?.addEventListener("change", showNext);
     showNext();
   }
+  if (master === "products" && row && (Number(row.purchasable) || !MADE.includes(row.category))) await more.suppliersCard(row, editable);
   if (master === "products" && row && MADE.includes(row.category)) {
     await more.bomCard(row, editable);
     if (p.get("bom")) document.querySelector("#bomlines")?.closest("section, .card")?.scrollIntoView({ block: "start" });

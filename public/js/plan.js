@@ -257,6 +257,7 @@ export function planPages(ctx) {
       $("#elist").innerHTML = logTable(list);
       wireUndo(list);
     };
+    if (d.needs) wireBuy($(".ptab[data-tab=material]"), d.needs);
     $("#eflt").addEventListener("input", drawEntries);
     $("#eflt").onsubmit = (e) => e.preventDefault();
     drawEntries();
@@ -423,7 +424,10 @@ export function planPages(ctx) {
       if (seq !== needSeq) return;
       $("#pneeds").innerHTML = n ? needsBlock(n, word, null, `${plan.module === "AS" ? "Parts" : "Material"} needed for this ${modWord} plan · stock check`)
         : `<p class="card muted">Add products and quantities above: the ${plan.module === "AS" ? "parts" : "material"} they need and the stock check show here.</p>`;
-      $$("#pneeds tr[data-href]").forEach((tr) => (tr.onclick = () => window.open(tr.dataset.href, "_blank")));
+      // a row opens the item's stock in a new tab, so the plan being typed is not lost
+      $$("#pneeds tr[data-href]").forEach((tr) => { tr.dataset.open = tr.dataset.href; tr.removeAttribute("data-href");
+        tr.onclick = (e) => { if (!e.target.closest(".buyline, a, button, input, select")) window.open(tr.dataset.open, "_blank"); }; });
+      if (n) wireBuy($("#pneeds"), n);
     };
     const needsSoon = () => { clearTimeout(needT); needT = setTimeout(drawNeeds, 350); };
     ["input", "change", "click"].forEach((ev) => $("#f").addEventListener(ev, needsSoon)); // typing, picking, ✕ remove, add / copy rows
@@ -626,10 +630,55 @@ export function planPages(ctx) {
         ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""} ${m.sub ? "subrow" : ""} lvl${Math.min(3, m.level || 1)}" data-href="#/stock/${m.id}"><td class="nitem"><b>${h(m.code)}</b> · ${h(m.name)}${m.sub ? `<span class="subtag">${m.category === "CP" ? "child part" : "sub-assembly"}</span>` : ""}${(m.level || 1) > 1 ? '<span class="muted small"> (inside a sub-assembly)</span>' : ""}</td><td data-label="Type">${h(m.category)}</td>
           <td class="num" data-label="Full plan">${qtyFmt(m.need_plan)}</td><td class="num" data-label="Still needed">${qtyFmt(m.need_left)} <span class="muted small">${h(m.uom || "")}</span></td>
           <td class="num ${m.stock < 0 ? "neg" : ""}" data-label="In stock">${qtyFmt(m.stock)}</td>
-          <td class="num nshort">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}${m.short > 0 && m.other_plan_left ? `<div class="small nowrap ${m.other_plan_left >= m.short ? "covered" : "muted"}">${h(m.other_module)} plan: ${qtyFmt(m.other_plan_left)} still to make${m.other_plan_left >= m.short ? " ✓" : ""}</div>` : ""}${m.sub && m.short > 0 && planId ? `<div><button type="button" class="btn small addsub" data-product_id="${m.id}" data-qty="${m.short}" title="Add a plan row to make it">＋ Add to plan</button></div>` : ""}</td></tr>`).join("")}
+          <td class="num nshort">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}${buyCell(m)}${m.short > 0 && m.other_plan_left ? `<div class="small nowrap ${m.other_plan_left >= m.short ? "covered" : "muted"}">${h(m.other_module)} plan: ${qtyFmt(m.other_plan_left)} still to make${m.other_plan_left >= m.short ? " ✓" : ""}</div>` : ""}${m.sub && m.short > 0 && planId ? `<div><button type="button" class="btn small addsub" data-product_id="${m.id}" data-qty="${m.short}" title="Add a plan row to make it">＋ Add to plan</button></div>` : ""}</td></tr>`).join("")}
       </table></div>` : ""}
+      ${buyBar(n)}
       ${n.materials.some((m) => m.sub) ? '<p class="muted small">Sub-assemblies are taken from stock first. Only the pieces still to make add their own material, shown under them.</p>' : ""}
     </section>`;
+  }
+
+  // ---- buying what is short: open POs count first, then the preferred supplier is suggested; tick and make the POs
+  const canPO = () => can("purchase_order", "edit");
+  function buyCell(m) {
+    if (m.sub || !(m.short > 0)) return "";
+    const oo = m.on_order > 0 ? `<div class="small muted nowrap">On order: ${qtyFmt(m.on_order)}${m.to_buy > 0 ? "" : " ✓ covers it"}</div>` : "";
+    if (!(m.to_buy > 0)) return oo;
+    if (!m.bought) return oo + `<div class="small warnline nowrap">Not marked as bought: <a href="#/m/products/${m.id}">set it</a></div>`;
+    const s = m.suppliers || [];
+    if (!s.length) return oo + `<div class="small nowrap">🏭 <a href="#/m/products/${m.id}">Add a supplier</a> to buy ${qtyFmt(m.to_buy)}</div>`;
+    const pick = `<select class="buyvendor small">${s.map((x) => `<option value="${x.vendor_id}" data-rate="${x.rate ?? ""}">${x.preferred ? "⭐ " : ""}${h(x.name)}${x.rate != null ? ` · ₹ ${x.rate}` : ""}${x.lead_days != null ? ` · ${x.lead_days} d` : ""}</option>`).join("")}</select>`;
+    return oo + `<div class="buyline small">${canPO() ? `<label class="nowrap"><input type="checkbox" class="buypick" data-id="${m.id}" data-qty="${m.to_buy}" checked> Buy <b>${qtyFmt(m.to_buy)}</b> ${h(m.uom || "")}</label>` : `Buy <b>${qtyFmt(m.to_buy)}</b> ${h(m.uom || "")}`} from ${pick}</div>`;
+  }
+  function buyBar(n) {
+    const k = n.materials.filter((m) => !m.sub && m.to_buy > 0 && m.bought && m.suppliers?.length).length;
+    if (!k || !canPO()) return "";
+    return `<div class="addbar buybar"><button type="button" class="btn primary" id="makepo">🛒 Make purchase orders for ticked</button>
+      <span class="muted small">One PO per supplier, with the quantity to buy and the supplier's rate. Each opens for you to check and print.</span></div>`;
+  }
+  /** Wire the tick boxes and the Make purchase orders button inside el. */
+  function wireBuy(el, n) {
+    const btn = $("#makepo", el);
+    if (!btn) return;
+    const sync = () => { const c = $$(".buypick:checked", el).length; btn.disabled = !c; btn.textContent = `🛒 Make purchase order${c === 1 ? "" : "s"} for ${c} ticked item${c === 1 ? "" : "s"}`; };
+    $$(".buypick", el).forEach((x) => (x.onchange = sync)); sync();
+    $$(".buyline", el).forEach((x) => x.addEventListener("click", (e) => e.stopPropagation())); // ticking / picking does not open the item
+    btn.onclick = async () => {
+      const byVendor = new Map();
+      for (const x of $$(".buypick:checked", el)) {
+        const m = n.materials.find((y) => String(y.id) === x.dataset.id), sel = $(".buyvendor", x.closest("td"));
+        const rate = sel.selectedOptions[0].dataset.rate;
+        const v = sel.value;
+        if (!byVendor.has(v)) byVendor.set(v, []);
+        byVendor.get(v).push({ product_id: m.id, description: m.name, qty: Number(x.dataset.qty), uom: m.uom, rate: rate !== "" ? Number(rate) : (m.rate ?? null) });
+      }
+      busy(btn, true, "Making…");
+      const made = [];
+      try {
+        for (const [party_id, lines] of byVendor) made.push(await api("POST", "/api/d/purchase_order/save", { party_id, status: "Open", lines }));
+        flash(`Purchase order${made.length === 1 ? "" : "s"} made: ${made.map((r) => r.ref_no).join(", ")}. Check and print ${made.length === 1 ? "it" : "them"} from Purchase Orders.`);
+        location.hash = made.length === 1 ? `#/d/purchase_order/${made[0].id}` : "#/d/purchase_order";
+      } catch (err) { flash(err.message, "error"); busy(btn, false); }
+    };
   }
 
   /** Customer demand: open sales order lines still to dispatch, against finished stock and plans. */

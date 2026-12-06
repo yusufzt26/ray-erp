@@ -1518,7 +1518,40 @@ async function planNeeds(lines: any[]) {
     return { id: p.id, code: p.code, name: p.name, uom: p.uom, category: p.category, level: m.level, sub: isSub,
       need_plan: r3(m.plan), need_left: r3(m.left), stock: r3(inStock), short: r3(isSub ? m.make : Math.max(0, m.left - inStock)) };
   }).sort((a, b) => Number(b.sub) - Number(a.sub) || a.level - b.level || String(a.category).localeCompare(b.category) || String(a.code).localeCompare(b.code));
+  await buyInfo(materials);
   return { hoursPlan: Math.round(hoursPlan * 10) / 10, hoursLeft: Math.round(hoursLeft * 10) / 10, noCycle, noBom, materials };
+}
+
+/** Quantity still to come on open purchase orders, per item (ordered minus received on GRN / vendor invoice made from the PO). */
+async function onOrderOf(ids: number[]) {
+  if (!ids.length) return new Map<number, number>();
+  const rows = await q(`SELECT pl.product_id, SUM(GREATEST(0, pl.qty - COALESCE((SELECT SUM(gl.qty) FROM document_lines gl JOIN documents g ON g.id = gl.document_id
+        WHERE g.parent_id = d.id AND g.doc_type IN ('grn', 'vendor_invoice') AND g.status <> 'Cancelled' AND gl.product_id = pl.product_id), 0))) AS left
+    FROM document_lines pl JOIN documents d ON d.id = pl.document_id
+    WHERE d.doc_type = 'purchase_order' AND COALESCE(d.status, '') NOT IN ('Received', 'Cancelled') AND pl.product_id = ANY($1) GROUP BY pl.product_id`, [ids]);
+  return new Map<number, number>(rows.map((r) => [Number(r.product_id), Number(r.left)]));
+}
+
+/** For a short item that is bought: what is already on order, what still has to be bought, and its suppliers (preferred first). */
+async function buyInfo(materials: any[]) {
+  const ids = materials.filter((m) => !m.sub).map((m) => m.id);
+  if (!ids.length) return;
+  const [flags, sup, onOrder] = await Promise.all([
+    q("SELECT id, purchasable, purchase_rate, gst_rate, hsn FROM products WHERE id = ANY($1)", [ids]),
+    q(`SELECT s.product_id, s.vendor_id, v.name, s.preferred, s.rate, s.lead_days FROM item_suppliers s JOIN vendors v ON v.id = s.vendor_id
+      WHERE s.product_id = ANY($1) AND v.active = 1 ORDER BY s.preferred DESC, s.rate NULLS LAST, v.name`, [ids]),
+    onOrderOf(ids),
+  ]);
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  for (const m of materials) {
+    if (m.sub) continue;
+    const f = flags.find((x) => x.id === m.id);
+    m.bought = !!f?.purchasable;
+    m.on_order = r3(onOrder.get(m.id) || 0);
+    m.to_buy = r3(Math.max(0, m.short - m.on_order));
+    m.rate = f?.purchase_rate ?? null;
+    m.suppliers = sup.filter((s) => s.product_id === m.id).map((s) => ({ vendor_id: s.vendor_id, name: s.name, preferred: s.preferred, rate: s.rate, lead_days: s.lead_days }));
+  }
 }
 
 /** Customer demand: every open sales order line still to dispatch, against finished stock and what plans already cover.
@@ -1556,6 +1589,46 @@ async function customerDemand() {
   }
   return rows;
 }
+
+// ---- suppliers of an item: several per item, one preferred
+route("GET", "/api/items/:id/suppliers", async (c) => {
+  require(c, "products");
+  const id = Number(c.params.id);
+  const rows = await q(`SELECT s.vendor_id, v.code, v.name, s.preferred, s.rate, s.lead_days, s.vendor_part_no,
+      (SELECT json_build_object('rate', l.rate, 'date', to_char(d.doc_date, 'YYYY-MM-DD'), 'ref', d.ref_no, 'id', d.id) FROM document_lines l JOIN documents d ON d.id = l.document_id
+        WHERE d.doc_type = 'purchase_order' AND d.party_id = s.vendor_id AND l.product_id = s.product_id AND COALESCE(d.status, '') <> 'Cancelled'
+        ORDER BY d.doc_date DESC NULLS LAST, d.id DESC LIMIT 1) AS last_po
+    FROM item_suppliers s JOIN vendors v ON v.id = s.vendor_id WHERE s.product_id = $1 ORDER BY s.preferred DESC, v.name`, [id]);
+  const vendors = await q("SELECT id, code, name FROM vendors WHERE active = 1 ORDER BY name");
+  return json({ rows, vendors, on_order: (await onOrderOf([id])).get(id) || 0 });
+});
+
+route("PUT", "/api/items/:id/suppliers", async (c) => {
+  require(c, "products", "edit");
+  const id = Number(c.params.id);
+  if (!(await one("SELECT id FROM products WHERE id = $1", [id]))) fail(404, "Item not found");
+  const seen = new Set<number>();
+  const rows: any[] = [];
+  for (const r of (Array.isArray(c.body.rows) ? c.body.rows : []).slice(0, 50)) {
+    const v = num(r.vendor_id);
+    if (!v) continue;
+    if (seen.has(v)) fail(400, "The same supplier is listed twice.");
+    seen.add(v);
+    const rate = num(r.rate), lead = num(r.lead_days);
+    if ((rate !== null && rate < 0) || (lead !== null && lead < 0)) fail(400, "Rate and lead time cannot be below zero.");
+    rows.push({ v, preferred: !!r.preferred, rate, lead: lead === null ? null : Math.round(lead), part: str(r.vendor_part_no).slice(0, 80) || null });
+  }
+  // exactly one preferred: the one ticked, else the first
+  const pi = Math.max(0, rows.findIndex((r) => r.preferred));
+  rows.forEach((r, i) => (r.preferred = i === pi));
+  await tx(async (query) => {
+    await query("DELETE FROM item_suppliers WHERE product_id = $1", [id]);
+    for (const r of rows)
+      await query("INSERT INTO item_suppliers (product_id, vendor_id, preferred, rate, lead_days, vendor_part_no) VALUES ($1,$2,$3,$4,$5,$6)", [id, r.v, r.preferred, r.rate, r.lead, r.part]);
+    if (rows.length) await query("UPDATE products SET purchasable = 1 WHERE id = $1", [id]); // a supplier means we buy it
+  });
+  return json({ ok: true });
+});
 
 /** Parts the other module's plan of the same week / month is still to make (e.g. formed pipes for an assembly plan):
  * shown beside a part that stock does not cover. */
