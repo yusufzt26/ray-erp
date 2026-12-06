@@ -172,6 +172,16 @@ await p.screenshot({ path: join(SHOTS, "plan_edit.png"), fullPage: true });
 await p.click("button:has-text('Save plan')"); await p.waitForSelector("text=Release plan");
 ok(await p.isVisible(".pill:has-text('Draft')") && !(await p.isVisible("button.plus")), "plan saved as draft, no Log buttons yet");
 await p.click("#release"); await p.waitForSelector("text=Plan released");
+// Production has two modules: Pipe forming (item with only tube in its material list) and Assembly (anything else);
+// each shows only its own plan rows. "Made in" in Production master moves an item between them.
+await p.goto(U + "/#/production?mod=pf&tab=plan"); await p.waitForSelector(".modtabs");
+ok((await p.$$("tr[data-line]")).length === 1 && (await p.textContent("tr[data-line]")).includes("FG-00001"), "Pipe forming shows the tube-only item");
+await p.goto(U + "/#/production?mod=as&tab=plan"); await p.waitForSelector(".modtabs a.on >> text=Assembly");
+ok((await p.$$("tr[data-line]")).length === 1 && (await p.textContent("tr[data-line]")).includes("BO-00001"), "Assembly shows the other item");
+ok(await p.isVisible(".side a.subnav.on >> text=Assembly"), "menu marks the Assembly module");
+await p.evaluate(async () => fetch("/api/production/master/3", { method: "PUT", headers: { "content-type": "application/json", "x-requested-with": "ray-erp" }, body: JSON.stringify({ made_in: "PF" }) }));
+await p.goto(U + "/#/production?mod=pf&tab=plan"); await p.waitForSelector(".modtabs a.on >> text=Pipe forming"); await p.waitForSelector("tr[data-line] >> nth=1");
+ok((await p.$$("tr[data-line]")).length === 2, "Made in = Pipe forming moves the item to Pipe forming");
 // production master: cycle time per piece; the plan works out hours and RM / BOP needed vs stock
 await p.goto(U + "/#/production/master"); await p.waitForSelector("table.master");
 await p.fill("table.master tr[data-id='1'] input.ct", "36"); await p.press("table.master tr[data-id='1'] input.ct", "Tab");

@@ -8,6 +8,7 @@ const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<"
 const qtyFmt = (n) => Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
 const dmy = (iso) => (iso ? iso.split("-").reverse().join("/") : "");
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const MODWORD = { PF: "Pipe forming", AS: "Assembly" };
 const params = () => new URLSearchParams(location.hash.split("?")[1] || "");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FULL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -42,7 +43,10 @@ export function planPages(ctx) {
   /** A button that asks "sure?" on the page (no popup) before doing something that can't be undone. */
   const armed = (b, text) => { if (b.dataset.armed) return true; b.dataset.armed = "1"; b.dataset.orig = b.innerHTML; b.textContent = text; b.classList.add("danger");
     setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.armed; b.innerHTML = b.dataset.orig; b.classList.remove("danger"); } }, 5000); return false; };
-  const boardHref = (period, date) => `#/production?period=${period}&date=${date}`;
+  // Production has two modules, Pipe forming and Assembly: each shows only the items it makes (Production master, "Made in")
+  const MODS = { pf: ["PF", "🔧 Pipe forming", "pipe forming"], as: ["AS", "🔩 Assembly", "assembly"] };
+  const curMod = () => { const m = params().get("mod") || localStorage.getItem("prod_mod"); return MODS[m] ? m : "pf"; };
+  const boardHref = (period, date, mod = curMod()) => `#/production?mod=${mod}&period=${period}&date=${date}`;
 
   // ============================================================== PRODUCTION (one page)
   // Plan for the week / month on top, one entry bar to log what was made, and every entry of the
@@ -62,20 +66,27 @@ export function planPages(ctx) {
     const p = params();
     const period = p.get("period") === "month" ? "month" : "week";
     const editable = can("production", "edit");
-    const d = await api("GET", "/api/production?" + new URLSearchParams({ period, date: p.get("date") || today() }));
+    const mod = curMod(), [MOD, modTitle, modWord] = MODS[mod];
+    try { localStorage.setItem("prod_mod", mod); } catch { /* private mode */ }
+    const d = await api("GET", "/api/production?" + new URLSearchParams({ period, date: p.get("date") || today(), module: MOD }));
+    const inMod = (pid) => (d.made_in[pid] || "AS") === MOD;
     const canScrap = can("stock", "edit");
-    const [{ rows: entries }, opts, { rows: demand }, { rows: moves }] = await Promise.all([
+    let [{ rows: entries }, opts, { rows: demand }, { rows: moves }] = await Promise.all([
       api("GET", "/api/production/log?" + new URLSearchParams({ from: d.start, to: d.end })),
       editable ? api("GET", "/api/production/options") : Promise.resolve({ products: [] }),
       api("GET", "/api/production/demand"),
       can("stock") ? api("GET", "/api/stock/moves") : Promise.resolve({ rows: [] }),
     ]);
+    entries = entries.filter((r) => inMod(r.product_id));
+    demand = demand.filter((r) => inMod(r.product_id));
+    const modProducts = (opts.products || []).filter((x) => inMod(x.id));
     const scraps = moves.filter((m) => m.kind === "Scrap" && m.move_date >= d.start && m.move_date <= d.end);
     const { plan, lines } = d;
     const word = period === "month" ? "month" : "week";
     const isNow = d.start <= d.today && d.today <= d.end;
     const planned = lines.reduce((t, l) => t + l.planned_qty, 0);
     const done = lines.reduce((t, l) => t + Math.min(l.done, l.planned_qty), 0);
+    // (lines, entries, demand and material are this module's only)
     const late = lines.filter((l) => rowStatus(l, d.today)[1] === "late").length;
     const overall = pct(done, planned);
     const released = plan?.status === "Released";
@@ -111,7 +122,7 @@ export function planPages(ctx) {
       <summary><b>⚠ Rejected while making</b> <span class="muted small">${rejects.length ? `${qtyFmt(rejects.reduce((t, r) => t + r.rejected, 0))} pieces this ${word}` : `none this ${word}`} · not into stock, but their material (RM / parts) is used up: BOM × rejected</span></summary>
       ${editable ? `<form id="rejf" class="efields">
         <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
-        <label class="grow">Product <select name="product_id" required><option value="">— pick product —</option>${opts.products.map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</select></label>
+        <label class="grow">Product <select name="product_id" required><option value="">— pick product —</option>${modProducts.map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</select></label>
         <label>Rejected <input name="rejected" inputmode="decimal" class="qty" required></label>
         <label class="grow">Reason <input name="remarks" placeholder="e.g. short shot, leak test fail"></label>
         <button class="btn primary">💾 Log rejected</button>
@@ -153,7 +164,10 @@ export function planPages(ctx) {
       </tr>`;
     }).join("");
 
-    const planBlock = !plan ? `<div class="card empty">
+    const planBlock = plan && !lines.length ? `<div class="card empty">
+        <p><b>No ${modWord} rows in this ${word}'s plan.</b> ${editable ? `Add ${modWord} items to the plan, or tick them on the Customer demand tab.` : ""}</p>
+        ${editable ? `<a class="btn" href="#/production/${plan.id}/edit">✏️ Edit plan</a>` : ""}
+      </div>` : !plan ? `<div class="card empty">
         <p><b>No plan for this ${word}.</b> ${editable ? `Production is logged against a plan: make this ${word}'s plan and release it.` : ""}</p>
         ${editable ? `<button class="btn" id="make">＋ Make this ${word}'s plan</button>` : ""}
       </div>` : `
@@ -195,12 +209,14 @@ export function planPages(ctx) {
             ${isAdmin() || !Number(o.done) ? `<button type="button" class="btn small delplan" data-id="${o.id}" data-done="${Number(o.done) ? 1 : 0}">🗑 Delete</button>` : ""}</td>` : ""}</tr>`; }).join("")}</table></div></details>` : "";
 
     layout(`
-      <div class="head"><h1>Production</h1>
+      <div class="head"><h1>Production <span class="muted">· ${modTitle.slice(3)}</span></h1>
         <div class="actions">
           <a class="btn" href="#/production/master">⚙️ Production master</a>
           ${plan && editable ? `<a class="btn" href="#/production/${plan.id}/edit">✏️ Edit plan</a>
             ${released ? '<button class="btn" id="draft">↩ Back to draft</button>' : '<button class="btn primary" id="release">✅ Release plan</button>'}` : ""}
         </div></div>
+      <nav class="modtabs">${Object.entries(MODS).map(([k, [M, t]]) => { const m = d.modules[M], mp = pct(m.done, m.planned);
+        return `<a href="${boardHref(period, d.start, k)}" class="${k === mod ? "on" : ""}"><b>${t}</b><small>${m.rows ? `${m.rows} row${m.rows === 1 ? "" : "s"} · ${mp}% done` : "nothing planned"}</small></a>`; }).join("")}</nav>
       <div class="planbar">
         <div class="tabs ptabs"><a href="${boardHref("week", isNow || period === "week" ? d.today : d.start)}" class="${period === "week" ? "on" : ""}">Week</a>
           <a href="${boardHref("month", period === "month" ? d.today : d.start)}" class="${period === "month" ? "on" : ""}">Month</a></div>
@@ -245,7 +261,7 @@ export function planPages(ctx) {
     $("#eflt").addEventListener("input", drawEntries);
     $("#eflt").onsubmit = (e) => e.preventDefault();
     drawEntries();
-    $("#exx").onclick = () => saveSheets(`production_${d.start}_to_${d.end}.xlsx`, [["Production", [
+    $("#exx").onclick = () => saveSheets(`${modWord.replace(" ", "_")}_${d.start}_to_${d.end}.xlsx`, [["Production", [
       ["Date", "Shift", "Item Code", "Product", "Qty", "Rejected", "UOM", "Operator", "Plan", "Sales Order", "Customer", "Remarks", "Material used", "Entered by", "Entered at"],
       ...shown().map((r) => [dmy(r.log_date), r.shift || "", r.code, r.name, r.qty, r.rejected || 0, r.uom || "", r.operator || "", r.plan_start ? `${r.period} ${dmy(r.plan_start)}` : "",
         r.order_no || "", r.order_party || "", r.remarks || "", r.consumed || "", r.by_user || "", r.entered_at || ""])]]], "xlsx");
@@ -254,7 +270,7 @@ export function planPages(ctx) {
       $$("#ptabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === k));
       $$(".ptab").forEach((el) => (el.hidden = el.dataset.tab !== k));
       const q = new URLSearchParams(location.hash.split("?")[1] || ""); q.set("tab", k);
-      history.replaceState(null, "", "#/production?" + q.toString());
+      q.set("mod", mod); history.replaceState(null, "", "#/production?" + q.toString());
     };
     $$("#ptabs a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showTab(a.dataset.tab); }));
     const showProduct = (pid) => { $("#eflt").product.value = pid; drawEntries(); showTab("entries"); };
@@ -500,19 +516,21 @@ export function planPages(ctx) {
       <div class="head"><h1>Production master <small>(${rows.length} items)</small></h1>
         <div class="actions">${can("products", "edit") ? '<a class="btn" href="#/m/products/new">＋ New item</a>' : ""}<a class="btn" href="#/production">← Production</a></div></div>
       <p class="muted small">For each item you make, finished goods, sub-assemblies and child parts: the <b>cycle time</b> for one piece, and the <b>material per piece</b>.
-        A sub-assembly or child part can go into another item's material list, so the BOM can be several levels deep. Press ✏️ Material to build it.</p>
+        A sub-assembly or child part can go into another item's material list, so the BOM can be several levels deep. Press ✏️ Material to build it.
+        <b>Made in</b> says which Production module makes it: Pipe forming or Assembly. Auto: only tube in its material list = Pipe forming, parts in it = Assembly.</p>
       <div class="tabs mtabs">${[["", "All"], ["FG", "Finished goods"], ["SA", "Sub-assemblies"], ["CP", "Child parts"], ["none", "⚠ No material list"]]
         .map(([k, l]) => `<a href="#" data-cat="${k}" class="${k ? "" : "on"}">${l} <small>(${rows.filter((r) => !k || (k === "none" ? !(r.bom || []).length : r.category === k)).length})</small></a>`).join("")}</div>
       <form class="filters" onsubmit="return false"><input id="mq" placeholder="Search item…"></form>
       <div class="scroll"><table class="grid master">
-        <tr><th>Item</th><th>Type</th><th class="num">Cycle time (sec / pc)</th><th class="num">Pcs / hour</th><th>Material per piece</th><th></th></tr>
+        <tr><th>Item</th><th>Type</th><th>Made in</th><th class="num">Cycle time (sec / pc)</th><th class="num">Pcs / hour</th><th>Material per piece</th><th></th></tr>
         ${rows.map((r) => `<tr data-id="${r.id}">
           <td><b>${h(r.code)}</b> · ${h(r.name)}</td><td>${h(r.category)}</td>
+          <td class="nowrap">${editable ? `<select class="madein">${[["", `Auto: ${MODWORD[r.made_in_auto]}`], ["PF", "🔧 Pipe forming"], ["AS", "🔩 Assembly"]].map(([v, l]) => `<option value="${v}" ${(r.made_in || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select><span class="saved" hidden>✓</span>` : h(MODWORD[r.made_in || r.made_in_auto])}</td>
           <td class="num">${editable ? `<input name="cycle_time" inputmode="decimal" class="qty ct" value="${r.cycle_time ?? ""}" placeholder="sec"><span class="saved" hidden>✓</span>` : h(r.cycle_time ?? "")}</td>
           <td class="num pph">${perHour(r.cycle_time)}</td>
           <td class="bomcell">${bomChips(r.bom)}</td>
           <td><a class="btn small" href="#/production/master/${r.id}">${editable ? "✏️ Material" : "View"}</a></td></tr>`).join("")
-          || '<tr><td colspan="6" class="muted">No finished goods, sub-assemblies or child parts yet. Add them in Products.</td></tr>'}
+          || '<tr><td colspan="7" class="muted">No finished goods, sub-assemblies or child parts yet. Add them in Products.</td></tr>'}
       </table></div>`);
     let mcat = "";
     const mfilter = () => { const t = $("#mq").value.toLowerCase(); $$("table.master tr[data-id]").forEach((tr) => {
@@ -521,6 +539,11 @@ export function planPages(ctx) {
       tr.hidden = !catOk || !tr.children[0].textContent.toLowerCase().includes(t); }); };
     $("#mq").oninput = mfilter;
     $$(".mtabs a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); mcat = a.dataset.cat; $$(".mtabs a").forEach((x) => x.classList.toggle("on", x === a)); mfilter(); }));
+    $$("select.madein").forEach((sel) => (sel.onchange = async () => {
+      const tr = sel.closest("tr"), ok = $(".saved", tr);
+      try { await api("PUT", `/api/production/master/${tr.dataset.id}`, { made_in: sel.value }); ok.hidden = false; setTimeout(() => (ok.hidden = true), 1500); }
+      catch (err) { flash(err.message, "error"); route(); }
+    }));
     $$("input.ct").forEach((inp) => (inp.onchange = async () => {
       const tr = inp.closest("tr"), ok = $(".saved", tr);
       try {

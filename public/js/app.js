@@ -108,7 +108,11 @@ function layout(body) {
     ${navGroup("Purchase", "purchase", can("vendor_invoice") ? `<a href="#/purchase-register" class="${on("#/purchase-register")}">📉 Purchase Register</a>` : "")}
     ${can("stock") || can("production") || can("sales_invoice") || can("accounts") || can("costing") ? '<div class="sec">Stock & Accounts</div>' : ""}
     ${can("stock") ? `<a href="#/stock" class="${on("#/stock")}">📊 Stock</a>` : ""}
-    ${can("production") ? `<a href="#/production" class="${on("#/production")}">🏭 Production</a>` : ""}
+    ${can("production") ? (() => { const m = /[?&]mod=as\b/.test(r) || (r.startsWith("#/production") && !/[?&]mod=pf\b/.test(r) && localStorage.getItem("prod_mod") === "as") ? "as" : "pf";
+      const board = r.startsWith("#/production") && !r.startsWith("#/production/");
+      return `<a href="#/production" class="${r.startsWith("#/production/") ? "on" : ""}">🏭 Production</a>
+      <a href="#/production?mod=pf" class="subnav ${board && m === "pf" ? "on" : ""}">🔧 Pipe forming</a>
+      <a href="#/production?mod=as" class="subnav ${board && m === "as" ? "on" : ""}">🔩 Assembly</a>`; })() : ""}
     ${can("sales_invoice") ? `<a href="#/sales-register" class="${on("#/sales-register")}">📈 Sales Register</a>` : ""}
     ${can("costing") ? `<a href="#/costing" class="${on("#/costing")}">💹 Profit & Material Cost</a>` : ""}
     ${can("accounts") ? `<a href="#/accounts" class="${on("#/accounts") || on("#/payments")}">💰 Accounts</a>

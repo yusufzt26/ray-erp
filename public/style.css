@@ -748,3 +748,19 @@ span.nowrap { white-space: nowrap; }
 .toast button { background: none; border: 0; color: #fff; font-size: 1rem; cursor: pointer; }
 .bomhint { border-left: 3px solid var(--brand-2); }
 @media print { .toast { display: none; } }
+
+/* Production modules: Pipe forming / Assembly */
+.side a.subnav { padding-left: 2.1rem; font-size: .95em; }
+.side a.subnav.on { padding-left: calc(2.1rem - 3px); }
+.modtabs { display: flex; gap: .6rem; margin: 0 0 .7rem; }
+.modtabs a { flex: 1 1 0; max-width: 280px; display: flex; flex-direction: column; gap: .1rem; padding: .55rem .9rem; border: 1px solid var(--line, #d6dee6);
+  border-radius: 10px; background: #fff; color: var(--ink); text-decoration: none; }
+.modtabs a b { font-size: 1.05rem; }
+.modtabs a small { color: var(--muted); }
+.modtabs a.on { border: 2px solid var(--brand-2); background: #e1ebf5; padding: calc(.55rem - 1px) calc(.9rem - 1px); }
+@media (max-width: 760px) { .modtabs a { max-width: none; padding: .45rem .6rem; } .modtabs a b { font-size: .98rem; } }
+@media screen {
+  html[data-theme="dark"] .modtabs a { background: var(--panel); border-color: var(--line); }
+  html[data-theme="dark"] .modtabs a.on { background: var(--soft-2); border-color: #7bb8ee; }
+}
+table.master select.madein { min-width: 10.5rem; }

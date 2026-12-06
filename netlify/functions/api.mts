@@ -1429,9 +1429,22 @@ const PLAN_TOTALS_SQL = `SELECT pl.id, pl.period, to_char(pl.start_date, 'YYYY-M
   FROM production_plans pl LEFT JOIN production_plan_lines l ON l.plan_id = pl.id
   LEFT JOIN (SELECT line_id, SUM(qty) AS done FROM production_logs GROUP BY line_id) g ON g.line_id = l.id`;
 
+/** Which production module makes an item: Pipe forming (PF) or Assembly (AS). Set per item in Production master;
+ * when not set: an item whose material list holds only raw material (tube) is formed, anything with parts in it is
+ * assembled; with no material list a child part is formed and anything else is assembled. */
+const MADE_IN_AUTO_SQL = `CASE WHEN EXISTS (SELECT 1 FROM product_bom b JOIN products cp ON cp.id = b.component_id WHERE b.product_id = p.id AND cp.category <> 'RM') THEN 'AS'
+    WHEN EXISTS (SELECT 1 FROM product_bom b WHERE b.product_id = p.id) OR p.category = 'CP' THEN 'PF' ELSE 'AS' END`;
+const MADE_IN_SQL = `COALESCE(p.made_in, ${MADE_IN_AUTO_SQL})`;
+const prodModule = (v: unknown) => { const m = str(v).toUpperCase(); return m === "PF" || m === "AS" ? m : ""; };
+async function madeInMap() {
+  const rows = await q(`SELECT p.id, ${MADE_IN_SQL} AS m FROM products p WHERE p.category <> 'SV'`);
+  return Object.fromEntries(rows.map((r) => [r.id, r.m]));
+}
+
 route("GET", "/api/production", async (c) => {
   require(c, "production");
   const sp = new URL(c.req.url).searchParams;
+  const mod = prodModule(sp.get("module"));
   const period = planPeriod(sp.get("period"));
   const { start, end } = planRange(period, isoDate(sp.get("date")) || todayIso());
   const plan = await one(`SELECT pl.id, pl.period, pl.status, pl.notes, to_char(pl.start_date, 'YYYY-MM-DD') AS start_date, u.full_name AS by_user
@@ -1439,9 +1452,16 @@ route("GET", "/api/production", async (c) => {
   const lines = plan ? await q(PLAN_LINES_SQL + " WHERE l.plan_id = $1 ORDER BY l.line_no, l.id", [plan.id]) : [];
   const logs = lines.length ? await q(`SELECT g.id, g.line_id, to_char(g.log_date, 'YYYY-MM-DD') AS log_date, g.qty, g.shift, g.operator, g.remarks, u.full_name AS by_user
     FROM production_logs g LEFT JOIN users u ON u.id = g.created_by WHERE g.line_id = ANY($1) ORDER BY g.log_date, g.id`, [lines.map((l) => l.id)]) : [];
-  for (const l of lines) { l.done = Number(l.done); l.planned_qty = Number(l.planned_qty); l.logs = logs.filter((g) => g.line_id === l.id); }
+  const made_in = await madeInMap();
+  const modules: Record<string, { rows: number; planned: number; done: number }> = { PF: { rows: 0, planned: 0, done: 0 }, AS: { rows: 0, planned: 0, done: 0 } };
+  for (const l of lines) {
+    l.done = Number(l.done); l.planned_qty = Number(l.planned_qty); l.logs = logs.filter((g) => g.line_id === l.id);
+    l.made_in = made_in[l.product_id] || "AS";
+    const t = modules[l.made_in]; t.rows++; t.planned += l.planned_qty; t.done += Math.min(l.done, l.planned_qty);
+  }
+  const shown = mod ? lines.filter((l) => l.made_in === mod) : lines;
   const others = await q(PLAN_TOTALS_SQL + " GROUP BY pl.id ORDER BY pl.start_date DESC, pl.period LIMIT 12", [todayIso()]);
-  return json({ period, start, end, today: todayIso(), plan, lines, others, needs: lines.length ? await planNeeds(lines) : null });
+  return json({ period, start, end, today: todayIso(), plan, lines: shown, module: mod, modules, made_in, others, needs: shown.length ? await planNeeds(shown) : null });
 });
 
 /** Working hours (qty x cycle time) and material a plan needs, against stock now. Material goes down every level:
@@ -1570,7 +1590,7 @@ route("POST", "/api/production/:id/add", async (c) => {
 // ---- production master: cycle time and material per piece of each item made in-house
 route("GET", "/api/production/master", async (c) => {
   require(c, "production");
-  const rows = await q(`SELECT p.id, p.code, p.name, p.category, p.uom, p.cycle_time,
+  const rows = await q(`SELECT p.id, p.code, p.name, p.category, p.uom, p.cycle_time, p.made_in, ${MADE_IN_AUTO_SQL} AS made_in_auto,
       (SELECT json_agg(json_build_object('code', cp.code, 'name', cp.name, 'qty', b.qty_per, 'uom', cp.uom, 'cat', cp.category) ORDER BY cp.category DESC, b.id)
         FROM product_bom b JOIN products cp ON cp.id = b.component_id WHERE b.product_id = p.id) AS bom
     FROM products p WHERE p.active = 1 AND p.category <> 'SV'
@@ -1581,10 +1601,14 @@ route("GET", "/api/production/master", async (c) => {
 
 route("PUT", "/api/production/master/:id", async (c) => {
   require(c, "production", "edit");
-  const ct = num(c.body.cycle_time);
-  if (ct !== null && ct < 0) fail(400, "Cycle time cannot be negative.");
-  const r = await one("UPDATE products SET cycle_time = $1 WHERE id = $2 RETURNING id", [ct || null, Number(c.params.id)]);
-  if (!r) fail(404, "Product not found");
+  const id = Number(c.params.id);
+  if (!(await one("SELECT id FROM products WHERE id = $1", [id]))) fail(404, "Product not found");
+  if ("made_in" in c.body) await q("UPDATE products SET made_in = $1 WHERE id = $2", [prodModule(c.body.made_in) || null, id]);
+  if ("cycle_time" in c.body) {
+    const ct = num(c.body.cycle_time);
+    if (ct !== null && ct < 0) fail(400, "Cycle time cannot be negative.");
+    await q("UPDATE products SET cycle_time = $1 WHERE id = $2", [ct || null, id]);
+  }
   return json({ ok: true });
 });
 
