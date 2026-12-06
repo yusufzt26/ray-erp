@@ -565,7 +565,7 @@ ok(await p.inputValue("[name=category]") === "TF", "new category selected");
 await p.waitForFunction(() => document.querySelector("#next_code")?.textContent === "TF-00001");
 ok(true, "new product shows the code it will get");
 await p.fill("[name=name]", "Crimping Fixture 8mm"); await p.click("button[name=save]");
-await p.waitForSelector("text=TF-00001 created");
+await p.waitForSelector("text=TF-00001 created", { timeout: 10000 }).catch(async (e) => { console.error("TF save:", await p.textContent("#err").catch(() => "-"), await p.evaluate(() => location.hash)); throw e; });
 ok(true, "product in new category numbered TF-00001");
 await p.goto(U + "/#/m/products/new"); await p.waitForSelector("[name=name]");
 ok(await p.locator("[name=category] option[value=TF]").count() === 1, "new category kept in the list");
@@ -916,6 +916,16 @@ await p.goto(U + "/#/d/purchase_order/new"); await p.waitForSelector("#party_id"
 await p.selectOption("#party_id", "__new"); await p.waitForSelector(".qbox");
 await p.click(".qbox .qx"); await p.waitForSelector(".qbox", { state: "detached" });
 ok(await p.inputValue("#party_id") === "", "closing the pop-up leaves the vendor list as it was");
+// rejected pieces use up material by BOM, and the share on rejects is shown
+{
+  const fg = (await p.evaluate(async () => (await fetch("/api/production/options")).json())).products.find((x) => x.code === "FG-00001");
+  const r = await p.evaluate(async (id) => (await fetch("/api/production/daily", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "ray-erp" },
+    body: JSON.stringify({ date: "2026-01-06", confirm_warnings: true, lines: [{ product_id: id, qty: 0, rejected: 4 }] }) })).json(), fg.id);
+  ok(r.ok && r.rejected === 4 && r.made === 0, "an all-rejected entry is accepted");
+  ok((r.used || []).some((u) => /\(.+ for rejected\)/.test(u)), "material used shows the share for rejected: " + (r.used || []).join(", "));
+  const log = (await p.evaluate(async () => (await fetch("/api/production/log?from=2026-01-06&to=2026-01-06")).json())).rows.find((x) => x.rejected === 4);
+  ok(log && log.used_items.length && log.used_items.every((i) => i.qty === i.for_rejected), "entry splits material: all of it on rejects when none are good");
+}
 ok(errors.length === 0, "no page errors " + errors.join(" | "));
 await b.close();
 console.log(failed ? `${failed} FAILED` : "ALL PASSED");

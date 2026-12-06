@@ -48,6 +48,15 @@ export function planPages(ctx) {
   // Plan for the week / month on top, one entry bar to log what was made, and every entry of the
   // period underneath (filter, trace, Excel; Admin edits or deletes). Nothing is typed or shown twice.
   const SHIFTS = ["", "A", "B", "C", "General"];
+  /** Message after logging: good pieces into stock, rejected pieces out, and the raw material each used. */
+  const savedText = (r) => {
+    const parts = [];
+    if (r.made) parts.push(`${qtyFmt(r.made)} good into stock`);
+    if (r.rejected) parts.push(`${qtyFmt(r.rejected)} rejected (not into stock)`);
+    return `Saved: ${parts.join(", ") || "entry"}.` + (r.used?.length ? ` Material used (RM / parts by BOM): ${r.used.join(", ")}.` : " No material per piece is set for it, so nothing was taken out.");
+  };
+  /** Material an entry used, one per line, with the part that went into rejected pieces marked. */
+  const usedCell = (r, empty = "") => (r.used_items?.length ? r.used_items.map((i) => `<span class="nowrap">${h(i.code)} ${qtyFmt(i.qty)} ${h(i.uom)}${i.for_rejected ? ` <span class="rejq">(${qtyFmt(i.for_rejected)} on rejects)</span>` : ""}</span>`).join("<br>") : h(empty));
 
   async function board() {
     const p = params();
@@ -79,21 +88,42 @@ export function planPages(ctx) {
     const prodOpts = '<option value="">— pick product from the plan —</option>'
       + planProducts.map((l) => `<option value="${l.product_id}">${h(l.code)} · ${h(l.name)} (to make ${qtyFmt(leftOf(l.product_id))})</option>`).join("");
     const entryBar = editable && released && lines.length ? `<form id="entry" class="card entrybar">
-        <div class="ehead"><b>📝 Log production for this plan</b><span class="muted small">Part quantities are fine: every entry adds up and counts toward the plan. Stock goes up, material per piece comes out (shown under Material used). Rejected pieces use material but do not go into stock.</span></div>
+        <div class="ehead"><b>📝 Log production for this plan</b><span class="muted small">Part quantities are fine: every entry adds up and counts toward the plan. Good pieces go into stock. Material (RM / parts) comes out for good <b>and</b> rejected pieces (BOM × made + rejected), and the share used on rejects is shown.</span></div>
         <div class="efields">
           <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
           <label>Shift <select name="shift">${SHIFTS.map((s) => `<option value="${s}" ${(last.shift || "") === s ? "selected" : ""}>${s || "—"}</option>`).join("")}</select></label>
           <label>Operator <input name="operator" value="${h(last.operator || "")}" placeholder="optional"></label>
           <label class="grow">Product <select name="product_id" required>${prodOpts}</select></label>
-          <label>Qty made <input name="qty" inputmode="decimal" class="qty" required></label>
+          <label>Qty made <input name="qty" inputmode="decimal" class="qty" placeholder="0"></label>
           <label>Rejected <input name="rejected" inputmode="decimal" class="qty" placeholder="0"></label>
           <label class="grow">Remarks <input name="remarks" placeholder="optional"></label>
           <button class="btn primary">💾 Save</button>
         </div></form>` : "";
 
     // Rejected / scrap: stock written off (damaged, rejected at inspection, setting scrap). Any item, any time.
-    const scrapBlock = () => (!canScrap && !scraps.length) ? "" : `<details class="card scrapbox" open>
-      <summary><b>♻ Rejected / scrap stock</b> <span class="muted small">${scraps.length ? `${scraps.length} ${scraps.length === 1 ? "entry" : "entries"} this ${word}` : `none this ${word}`} · stock written off: damaged, rejected at inspection, setting scrap</span></summary>
+    // Rejected while making: logged with the production (here or on the plan); each one used raw material by the BOM.
+    const rejects = entries.filter((r) => r.rejected > 0);
+    const rmLost = new Map();
+    for (const r of rejects) for (const i of r.used_items || []) if (i.for_rejected) {
+      const t = rmLost.get(i.code) || { ...i, for_rejected: 0 }; t.for_rejected += i.for_rejected; rmLost.set(i.code, t);
+    }
+    const rejectBlock = () => `<details class="card scrapbox rejbox" open>
+      <summary><b>⚠ Rejected while making</b> <span class="muted small">${rejects.length ? `${qtyFmt(rejects.reduce((t, r) => t + r.rejected, 0))} pieces this ${word}` : `none this ${word}`} · not into stock, but their material (RM / parts) is used up: BOM × rejected</span></summary>
+      ${editable ? `<form id="rejf" class="efields">
+        <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
+        <label class="grow">Product <select name="product_id" required><option value="">— pick product —</option>${opts.products.map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</select></label>
+        <label>Rejected <input name="rejected" inputmode="decimal" class="qty" required></label>
+        <label class="grow">Reason <input name="remarks" placeholder="e.g. short shot, leak test fail"></label>
+        <button class="btn primary">💾 Log rejected</button>
+      </form><p class="muted small">Only rejected pieces with no good ones? Log them here. Good + rejected together: use Log production on the Plan tab.</p>` : ""}
+      ${rejects.length ? `<div class="scroll"><table class="grid mini"><tr><th>Date</th><th>Product</th><th class="num">Good</th><th class="num">Rejected</th><th>Material used on the rejects</th><th>Reason</th></tr>
+        ${rejects.map((r) => `<tr><td>${dmy(r.log_date)}</td><td><b>${h(r.code)}</b> · ${h(r.name)}</td><td class="num">${qtyFmt(r.qty)}</td><td class="num rejq"><b>${qtyFmt(r.rejected)}</b></td>
+          <td class="small">${(r.used_items || []).filter((i) => i.for_rejected).map((i) => `${h(i.code)} ${qtyFmt(i.for_rejected)} ${h(i.uom)}`).join("<br>") || '<span class="muted">no material list</span>'}</td><td class="small">${h(r.remarks || "")}</td></tr>`).join("")}
+        ${rmLost.size ? `<tr class="tot"><td colspan="4"><b>Material lost on rejects this ${word}</b></td><td colspan="2"><b>${[...rmLost.values()].map((i) => `${h(i.code)} ${qtyFmt(i.for_rejected)} ${h(i.uom)}`).join(", ")}</b></td></tr>` : ""}
+        </table></div>` : ""}
+    </details>`;
+    const scrapBlock = () => rejectBlock() + ((!canScrap && !scraps.length) ? "" : `<details class="card scrapbox" open>
+      <summary><b>🗑 Write off stock</b> <span class="muted small">${scraps.length ? `${scraps.length} ${scraps.length === 1 ? "entry" : "entries"} this ${word}` : `none this ${word}`} · items already in stock that got damaged or failed later; their material was used when they were made</span></summary>
       ${canScrap ? `<form id="scrapf" class="efields">
         <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
         <label class="grow">Item <select name="product_id" required><option value="">— pick item —</option>${opts.products.map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</select></label>
@@ -104,7 +134,7 @@ export function planPages(ctx) {
       ${scraps.length ? `<div class="scroll"><table class="grid mini"><tr><th>Date</th><th>Items</th><th>Reason</th><th>By</th>${canScrap ? "<th></th>" : ""}</tr>
         ${scraps.map((m) => `<tr><td>${dmy(m.move_date)}</td><td>${h(m.items)}</td><td>${h(m.notes || "")}</td><td class="small">${h(m.by_user || "")}</td>
           ${canScrap ? `<td><button type="button" class="btn small undoscrap" data-batch="${h(m.batch)}">Undo</button></td>` : ""}</tr>`).join("")}</table></div>` : ""}
-    </details>`;
+    </details>`);
 
     const rows = lines.map((l, i) => {
       const [st, tone] = rowStatus(l, d.today);
@@ -149,7 +179,7 @@ export function planPages(ctx) {
       ["demand", `👥 Customer demand${toMakeN ? ` <small class="cnt warn">${toMakeN}</small>` : ""}`],
       ["material", `🧾 Material needed${shortN ? ` <small class="cnt warn">${shortN} short</small>` : ""}`],
       ["entries", `📝 Entries <small>${entries.length}</small>`],
-      ["scrap", `♻ Rejected / scrap${scraps.length ? ` <small>${scraps.length}</small>` : ""}`],
+      ["scrap", `♻ Rejected / scrap${scraps.length + rejects.length ? ` <small>${scraps.length + rejects.length}</small>` : ""}`],
     ];
     const tab = TABS.some(([k]) => k === p.get("tab")) ? p.get("tab") : "plan";
 
@@ -186,7 +216,7 @@ export function planPages(ctx) {
       <div class="ptab" data-tab="plan" ${tab === "plan" ? "" : "hidden"}>${planBlock}</div>
       <div class="ptab" data-tab="demand" ${tab === "demand" ? "" : "hidden"}>${demandBlock(demand, word, editable, d.today)}</div>
       <div class="ptab" data-tab="material" ${tab === "material" ? "" : "hidden"}>${needsBlock(d.needs, word, editable && plan ? plan.id : null) || `<p class="card muted">No plan rows for this ${word}, so no material to work out.</p>`}</div>
-      <div class="ptab" data-tab="scrap" ${tab === "scrap" ? "" : "hidden"}>${scrapBlock() || '<p class="card muted">Your role cannot write off stock.</p>'}</div>
+      <div class="ptab" data-tab="scrap" ${tab === "scrap" ? "" : "hidden"}>${scrapBlock()}</div>
       <section id="entries" class="ptab" data-tab="entries" ${tab === "entries" ? "" : "hidden"}>
         <div class="head sub"><h2>Entries this ${word} <small class="muted" id="ecount"></small></h2>
           <div class="actions"><button class="btn small" id="exx">⬇ Excel</button></div></div>
@@ -208,7 +238,7 @@ export function planPages(ctx) {
     };
     const drawEntries = () => {
       const list = shown();
-      $("#ecount").textContent = `(${list.length} · ${qtyFmt(list.reduce((t, r) => t + r.qty, 0))} made)`;
+      $("#ecount").textContent = (() => { const rj = list.reduce((t, r) => t + r.rejected, 0); return `(${list.length} · ${qtyFmt(list.reduce((t, r) => t + r.qty, 0))} made${rj ? ` · ${qtyFmt(rj)} rejected` : ""})`; })();
       $("#elist").innerHTML = logTable(list);
       wireUndo(list);
     };
@@ -216,8 +246,8 @@ export function planPages(ctx) {
     $("#eflt").onsubmit = (e) => e.preventDefault();
     drawEntries();
     $("#exx").onclick = () => saveSheets(`production_${d.start}_to_${d.end}.xlsx`, [["Production", [
-      ["Date", "Shift", "Item Code", "Product", "Qty", "UOM", "Operator", "Plan", "Sales Order", "Customer", "Remarks", "Material used", "Entered by", "Entered at"],
-      ...shown().map((r) => [dmy(r.log_date), r.shift || "", r.code, r.name, r.qty, r.uom || "", r.operator || "", r.plan_start ? `${r.period} ${dmy(r.plan_start)}` : "",
+      ["Date", "Shift", "Item Code", "Product", "Qty", "Rejected", "UOM", "Operator", "Plan", "Sales Order", "Customer", "Remarks", "Material used", "Entered by", "Entered at"],
+      ...shown().map((r) => [dmy(r.log_date), r.shift || "", r.code, r.name, r.qty, r.rejected || 0, r.uom || "", r.operator || "", r.plan_start ? `${r.period} ${dmy(r.plan_start)}` : "",
         r.order_no || "", r.order_party || "", r.remarks || "", r.consumed || "", r.by_user || "", r.entered_at || ""])]]], "xlsx");
     // ---- sub-tabs: switch on the page, and remember the tab in the address so a refresh / save comes back to it
     const showTab = (k) => {
@@ -245,7 +275,7 @@ export function planPages(ctx) {
       try {
         const r = await api("POST", "/api/production/daily", { date: f.date.value, shift: f.shift.value, operator: f.operator.value, auto: true,
           lines: [{ product_id: f.product_id.value, qty: f.qty.value, rejected: f.rejected.value, remarks: f.remarks.value }] });
-        flash(`Saved and added to stock.${r.used?.length ? ` Material used: ${r.used.join(", ")}.` : " No material per piece is set for it, so nothing was taken out."}`);
+        flash(savedText(r));
       } catch (err) { flash(err.message, "error"); }
       route();
     });
@@ -260,6 +290,17 @@ export function planPages(ctx) {
     }));
 
     // ---- rejected / scrap
+    $("#rejf")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      busy($("button.primary", f), true, "Saving…");
+      try {
+        const r = await api("POST", "/api/production/daily", { date: f.date.value, auto: true,
+          lines: [{ product_id: f.product_id.value, qty: 0, rejected: f.rejected.value, remarks: f.remarks.value }] });
+        flash(savedText(r));
+      } catch (err) { flash(err.message, "error"); }
+      route();
+    });
     $("#scrapf")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = e.target;
@@ -401,7 +442,7 @@ export function planPages(ctx) {
         ${compact ? "" : `<td>${r.plan_start ? `<a href="#/production?period=${r.period}&date=${r.plan_start}">${r.period === "month" ? "Month" : "Week"} ${dmy(r.plan_start)}</a>` : '<span class="muted">—</span>'}</td>
         <td>${r.order_id ? `<a href="#/d/customer_po/${r.order_id}">${h(r.order_no || "SO")}</a><div class="muted small">${h(r.order_party || "")}</div>` : '<span class="muted">—</span>'}</td>`}
         <td>${h(r.remarks || "")}</td>
-        ${compact ? "" : `<td class="small wrap">${h(r.consumed || "").replace(/, /g, "<br>")}</td>`}
+        ${compact ? "" : `<td class="small wrap">${usedCell(r)}</td>`}
         <td class="small">${h(r.by_user || "")}<div class="muted">${h(r.entered_at || "")}</div></td>
         ${editable ? `<td class="nowrap">${isAdmin() ? `<button type="button" class="btn small editlog" data-log="${r.id}">✏️ Edit</button>` : ""}<button type="button" class="btn small undo" data-log="${r.id}">${isAdmin() ? "🗑 Delete" : "Undo"}</button></td>` : ""}</tr>`).join("")}
     </table></div>`;
@@ -416,7 +457,7 @@ export function planPages(ctx) {
         <b>${h(r.code)} · ${h(r.name)}</b>
         <label class="small">Date <input type="date" name="date" value="${r.log_date}" required></label>
         <label class="small">Shift <select name="shift">${SHIFTS.map((s) => `<option value="${s}" ${(r.shift || "") === s ? "selected" : ""}>${s || "—"}</option>`).join("")}</select></label>
-        <label class="small">Qty <input name="qty" inputmode="decimal" class="qty" value="${r.qty}" required></label>
+        <label class="small">Qty <input name="qty" inputmode="decimal" class="qty" value="${r.qty}"></label>
         <label class="small">Rejected <input name="rejected" inputmode="decimal" class="qty" value="${r.rejected || ""}"></label>
         <label class="small">Operator <input name="operator" value="${h(r.operator || "")}"></label>
         <label class="small">Remarks <input name="remarks" value="${h(r.remarks || "")}"></label>
@@ -517,7 +558,7 @@ export function planPages(ctx) {
       ${made.length ? `<div class="scroll"><table class="grid mini"><tr><th>Date</th><th>Shift</th><th class="num">Made</th><th>Material used (taken out of stock)</th><th>Plan / order</th></tr>
         ${made.slice(0, 15).map((g) => `<tr><td>${dmy(g.log_date)}</td><td>${h(g.shift || "")}</td>
           <td class="num"><b>${qtyFmt(g.qty)}</b> ${h(g.uom || "")}${g.rejected ? `<div class="small rejq">${qtyFmt(g.rejected)} rejected</div>` : ""}</td>
-          <td class="small">${h(g.consumed || "nothing: no material list then").replace(/, /g, "<br>")}</td>
+          <td class="small">${usedCell(g, "nothing: no material list then")}</td>
           <td class="small">${g.plan_start ? `${g.period === "month" ? "Month" : "Week"} ${dmy(g.plan_start)}` : ""}${g.order_no ? `<div>${h(g.order_no)}</div>` : ""}</td></tr>`).join("")}</table></div>`
         : '<p class="muted small">Nothing logged yet. When it is logged on the Production page, the material it used shows here.</p>'}
     </section>`);

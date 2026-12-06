@@ -312,6 +312,7 @@ table.grid.mini td { white-space: normal; }
 .flash.warn { background: #fdf0d5; color: #7a5200; }
 #bills tr.hit td { background: var(--ok); }
 table.grid td.wrap { white-space: normal; min-width: 220px; max-width: 360px; }
+table.grid td.wrap:has(span.nowrap) { min-width: 270px; }
 table.bank td { vertical-align: top; }
 table.bank .det { min-width: 240px; }
 table.bank .det .bills { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
@@ -734,3 +735,8 @@ option.qnew { font-weight: 600; color: var(--brand-2); }
   .qbox .form-grid { grid-template-columns: 1fr 1fr; }
 }
 @media screen { html[data-theme="dark"] .qbox { border-top-color: #5aa0e0; } html[data-theme="dark"] option.qnew { color: #8cc4ff; } }
+.rejbox { border-left-color: var(--err-ink); }
+.rejbox p.muted { margin: -.2rem 0 .5rem; }
+.scrapbox tr.tot td { background: var(--err); }
+@media screen { html[data-theme="dark"] .scrapbox tr.tot td { background: #3a2322; } }
+span.nowrap { white-space: nowrap; }
