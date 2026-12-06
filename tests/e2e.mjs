@@ -160,9 +160,23 @@ await p.goto(U + "/#/stock/1"); await p.waitForSelector("text=in stock now");
 ok((await p.textContent("main")).includes("Dispatched") && (await p.textContent("main")).includes("Production"), "item stock history");
 await p.screenshot({ path: join(SHOTS, "stock_item.png"), fullPage: true });
 
+// Production has two modules, Pipe forming and Assembly, each with its own plans. An item goes to Pipe forming when its
+// material list holds only raw material (tube), else to Assembly; "Made in" in Production master moves it.
+const putMadeIn = (id, made_in) => p.evaluate(async ([id, made_in]) => fetch(`/api/production/master/${id}`, { method: "PUT",
+  headers: { "content-type": "application/json", "x-requested-with": "ray-erp" }, body: JSON.stringify({ made_in }) }), [id, made_in]);
+await p.goto(U + "/#/production?mod=as"); await p.waitForSelector("text=No assembly plan for this week");
+ok(await p.isVisible(".side a.subnav.on >> text=Assembly"), "menu marks the Assembly module");
+await p.click("#make"); await p.waitForSelector("text=Save plan");
+{
+  const opts = await p.$$eval("#rows tr:first-child [name=product_id] option", (o) => o.map((x) => x.textContent));
+  ok(opts.some((t) => t.includes("BO-00001")) && !opts.some((t) => t.includes("FG-00001")), "Assembly plan lists only assembly items (not the tube-only FG-00001)");
+  const id = (await p.evaluate(() => location.hash)).split("/")[2];
+  await p.evaluate(async (id) => fetch(`/api/production/${id}`, { method: "DELETE", headers: { "x-requested-with": "ray-erp" } }), id);
+}
+await putMadeIn(3, "PF"); // the rest of this test plans FG-00001 and BO-00001 together, in Pipe forming
 // production (one page): make this week's plan, release it, log partial entries from the one entry bar,
 // trace them in the entries list, Admin edits / deletes, and deleting the plan reverses its stock
-await p.goto(U + "/#/production"); await p.waitForSelector("text=No plan for this week");
+await p.goto(U + "/#/production?mod=pf"); await p.waitForSelector("text=No pipe forming plan for this week");
 await p.click("#make"); await p.waitForSelector("text=Save plan");
 await p.selectOption("#rows tr:first-child [name=product_id]", "1"); await p.fill("#rows tr:first-child [name=planned_qty]", "200");
 await p.click("#add"); await p.selectOption("#rows tr:nth-child(2) [name=product_id]", "3"); await p.fill("#rows tr:nth-child(2) [name=planned_qty]", "50");
@@ -171,17 +185,9 @@ await p.fill("#rows tr:first-child [name=notes]", "For Monday dispatch"); await 
 await p.screenshot({ path: join(SHOTS, "plan_edit.png"), fullPage: true });
 await p.click("button:has-text('Save plan')"); await p.waitForSelector("text=Release plan");
 ok(await p.isVisible(".pill:has-text('Draft')") && !(await p.isVisible("button.plus")), "plan saved as draft, no Log buttons yet");
-await p.click("#release"); await p.waitForSelector("text=Plan released");
-// Production has two modules: Pipe forming (item with only tube in its material list) and Assembly (anything else);
-// each shows only its own plan rows. "Made in" in Production master moves an item between them.
-await p.goto(U + "/#/production?mod=pf&tab=plan"); await p.waitForSelector(".modtabs");
-ok((await p.$$("tr[data-line]")).length === 1 && (await p.textContent("tr[data-line]")).includes("FG-00001"), "Pipe forming shows the tube-only item");
-await p.goto(U + "/#/production?mod=as&tab=plan"); await p.waitForSelector(".modtabs a.on >> text=Assembly");
-ok((await p.$$("tr[data-line]")).length === 1 && (await p.textContent("tr[data-line]")).includes("BO-00001"), "Assembly shows the other item");
-ok(await p.isVisible(".side a.subnav.on >> text=Assembly"), "menu marks the Assembly module");
-await p.evaluate(async () => fetch("/api/production/master/3", { method: "PUT", headers: { "content-type": "application/json", "x-requested-with": "ray-erp" }, body: JSON.stringify({ made_in: "PF" }) }));
-await p.goto(U + "/#/production?mod=pf&tab=plan"); await p.waitForSelector(".modtabs a.on >> text=Pipe forming"); await p.waitForSelector("tr[data-line] >> nth=1");
-ok((await p.$$("tr[data-line]")).length === 2, "Made in = Pipe forming moves the item to Pipe forming");
+await p.click("#release"); await p.waitForSelector("text=plan released");
+ok((await p.textContent(".modtabs a.on")).includes("Released · 2 rows") && (await p.textContent(".modtabs a:not(.on)")).includes("no plan this week"),
+  "Pipe forming plan released on its own; Assembly has no plan");
 // production master: cycle time per piece; the plan works out hours and RM / BOP needed vs stock
 await p.goto(U + "/#/production/master"); await p.waitForSelector("table.master");
 await p.fill("table.master tr[data-id='1'] input.ct", "36"); await p.press("table.master tr[data-id='1'] input.ct", "Tab");
@@ -262,7 +268,7 @@ await p.click("details.allplans summary");
 await p.click("button.delplan"); await p.waitForSelector("text=Delete plan and its entries? Click again");
 await p.click("button.delplan"); await p.waitForSelector("text=Plan deleted, with its 2 production entries");
 ok(Number((await stockOf(1)).balance) === fgP, "deleting the plan reverses its stock entries");
-await p.goto(U + "/#/production?period=month"); await p.waitForSelector("text=No plan for this month");
+await p.goto(U + "/#/production?period=month"); await p.waitForSelector("text=No pipe forming plan for this month");
 ok(true, "month view");
 
 // sales register

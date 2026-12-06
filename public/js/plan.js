@@ -70,6 +70,7 @@ export function planPages(ctx) {
     try { localStorage.setItem("prod_mod", mod); } catch { /* private mode */ }
     const d = await api("GET", "/api/production?" + new URLSearchParams({ period, date: p.get("date") || today(), module: MOD }));
     const inMod = (pid) => (d.made_in[pid] || "AS") === MOD;
+
     const canScrap = can("stock", "edit");
     let [{ rows: entries }, opts, { rows: demand }, { rows: moves }] = await Promise.all([
       api("GET", "/api/production/log?" + new URLSearchParams({ from: d.start, to: d.end })),
@@ -77,7 +78,8 @@ export function planPages(ctx) {
       api("GET", "/api/production/demand"),
       can("stock") ? api("GET", "/api/stock/moves") : Promise.resolve({ rows: [] }),
     ]);
-    entries = entries.filter((r) => inMod(r.product_id));
+    // entries of this module: those logged on its plan rows, and stand-alone ones for its items
+    entries = entries.filter((r) => (r.plan_module ? r.plan_module === MOD : inMod(r.product_id)));
     demand = demand.filter((r) => inMod(r.product_id));
     const modProducts = (opts.products || []).filter((x) => inMod(x.id));
     const scraps = moves.filter((m) => m.kind === "Scrap" && m.move_date >= d.start && m.move_date <= d.end);
@@ -164,12 +166,9 @@ export function planPages(ctx) {
       </tr>`;
     }).join("");
 
-    const planBlock = plan && !lines.length ? `<div class="card empty">
-        <p><b>No ${modWord} rows in this ${word}'s plan.</b> ${editable ? `Add ${modWord} items to the plan, or tick them on the Customer demand tab.` : ""}</p>
-        ${editable ? `<a class="btn" href="#/production/${plan.id}/edit">✏️ Edit plan</a>` : ""}
-      </div>` : !plan ? `<div class="card empty">
-        <p><b>No plan for this ${word}.</b> ${editable ? `Production is logged against a plan: make this ${word}'s plan and release it.` : ""}</p>
-        ${editable ? `<button class="btn" id="make">＋ Make this ${word}'s plan</button>` : ""}
+    const planBlock = !plan ? `<div class="card empty">
+        <p><b>No ${modWord} plan for this ${word}.</b> ${editable ? `${modTitle.slice(3)} is logged against its own plan: make this ${word}'s ${modWord} plan and release it.` : ""}</p>
+        ${editable ? `<button class="btn" id="make">＋ Make this ${word}'s ${modWord} plan</button>` : ""}
       </div>` : `
       <div class="overall card">
         <div class="ohead"><span>${isNow ? `This ${word}` : h(periodLabel(period, d.start, d.end))}: <b>${overall}% done</b></span>
@@ -215,8 +214,8 @@ export function planPages(ctx) {
           ${plan && editable ? `<a class="btn" href="#/production/${plan.id}/edit">✏️ Edit plan</a>
             ${released ? '<button class="btn" id="draft">↩ Back to draft</button>' : '<button class="btn primary" id="release">✅ Release plan</button>'}` : ""}
         </div></div>
-      <nav class="modtabs">${Object.entries(MODS).map(([k, [M, t]]) => { const m = d.modules[M], mp = pct(m.done, m.planned);
-        return `<a href="${boardHref(period, d.start, k)}" class="${k === mod ? "on" : ""}"><b>${t}</b><small>${m.rows ? `${m.rows} row${m.rows === 1 ? "" : "s"} · ${mp}% done` : "nothing planned"}</small></a>`; }).join("")}</nav>
+      <nav class="modtabs">${Object.entries(MODS).map(([k, [M, t]]) => { const m = d.modules[M], mp = m ? pct(m.done, m.planned) : 0;
+        return `<a href="${boardHref(period, d.start, k)}" class="${k === mod ? "on" : ""}"><b>${t}</b><small>${m && m.rows ? `${m.status === "Released" ? "Released" : "Draft"} · ${m.rows} row${m.rows === 1 ? "" : "s"} · ${mp}% done` : m ? "Draft · no rows yet" : `no plan this ${word}`}</small></a>`; }).join("")}</nav>
       <div class="planbar">
         <div class="tabs ptabs"><a href="${boardHref("week", isNow || period === "week" ? d.today : d.start)}" class="${period === "week" ? "on" : ""}">Week</a>
           <a href="${boardHref("month", period === "month" ? d.today : d.start)}" class="${period === "month" ? "on" : ""}">Month</a></div>
@@ -343,7 +342,7 @@ export function planPages(ctx) {
       const rows = $$("input.dpick:checked").map((x) => ({ ...x.dataset }));
       busy(e.target, true, "Adding…");
       try {
-        const planId = plan?.id || (await api("POST", "/api/production", { period, date: d.start })).id;
+        const planId = plan?.id || (await api("POST", "/api/production", { period, date: d.start, module: MOD })).id;
         await api("POST", `/api/production/${planId}/add`, { rows });
         flash(`${rows.length} row${rows.length === 1 ? "" : "s"} added to the plan.${released ? "" : " Check them, then press Release plan."}`);
       } catch (err) { flash(err.message, "error"); }
@@ -354,7 +353,7 @@ export function planPages(ctx) {
     $("#jump").onchange = (e) => { if (e.target.value) location.hash = boardHref(period, e.target.value); };
     $("#make")?.addEventListener("click", async (e) => {
       busy(e.target, true, "Making…");
-      const { id } = await api("POST", "/api/production", { period, date: d.start });
+      const { id } = await api("POST", "/api/production", { period, date: d.start, module: MOD });
       location.hash = `#/production/${id}/edit`;
     });
     const setStatus = (status, msg) => async (e) => {
@@ -363,8 +362,8 @@ export function planPages(ctx) {
       catch (err) { flash(err.message, "error"); }
       route();
     };
-    $("#release")?.addEventListener("click", setStatus("Released", "Plan released. Entries now count toward it."));
-    $("#draft")?.addEventListener("click", setStatus("Draft", "Plan is back in draft."));
+    $("#release")?.addEventListener("click", setStatus("Released", `${modTitle.slice(3)} plan released. Entries now count toward it.`));
+    $("#draft")?.addEventListener("click", setStatus("Draft", `${modTitle.slice(3)} plan is back in draft.`));
     $$("button.delplan").forEach((b) => (b.onclick = async () => {
       if (!armed(b, b.dataset.done === "1" ? "Delete plan and its entries? Click again" : "Sure? Click again")) return;
       b.disabled = true;
@@ -381,8 +380,10 @@ export function planPages(ctx) {
     if (!can("production", "edit")) return ctx.forbidden();
     const [{ plan, lines }, { products, orders }] = await Promise.all([api("GET", `/api/production/${id}`), api("GET", "/api/production/options")]);
     const word = plan.period === "month" ? "month" : "week";
-    const back = boardHref(plan.period, plan.start_date);
-    const prodOpts = (sel) => '<option value="">— pick product —</option>' + products
+    const mk = plan.module === "AS" ? "as" : "pf", [, modTitle, modWord] = MODS[mk];
+    const back = boardHref(plan.period, plan.start_date, mk);
+    // this module's items; another item already on a row stays pickable
+    const prodOpts = (sel) => '<option value="">— pick product —</option>' + products.filter((p) => p.made_in === plan.module || String(sel) === String(p.id))
       .map((p) => `<option value="${p.id}" ${String(sel) === String(p.id) ? "selected" : ""}>${h(p.code)} · ${h(p.name)}</option>`).join("");
     const orderOpts = (sel) => '<option value="">— none —</option>' + orders
       .map((o) => `<option value="${o.id}" ${String(sel) === String(o.id) ? "selected" : ""}>${h(o.doc_no || "SO #" + o.id)} · ${h(o.party_name || "")}</option>`).join("");
@@ -395,11 +396,12 @@ export function planPages(ctx) {
       <td class="nowrap">${Number(l.done) > 0 ? `<span class="muted small" title="Finished quantity is logged on this row">${qtyFmt(l.done)} done</span>` : ""}
         ${!(Number(l.done) > 0) || isAdmin() ? `<button type="button" class="rm" title="${Number(l.done) > 0 ? "Remove the row. Its production entries stay in the log and in stock, without a plan." : "Remove"}">✕</button>` : ""}</td></tr>`;
     layout(`
-      <div class="head"><h1>${h(plan.period === "month" ? "Monthly" : "Weekly")} plan <small>${h(periodLabel(plan.period, plan.start_date, plan.end_date))}</small></h1>
+      <div class="head"><h1>${modTitle} · ${h(plan.period === "month" ? "monthly" : "weekly")} plan <small>${h(periodLabel(plan.period, plan.start_date, plan.end_date))}</small></h1>
         <div class="actions"><a class="btn" href="${back}">← Back to board</a></div></div>
       <div id="err"></div>
       <form id="f" class="card">
-        <p class="muted small">One row per product: how many to make and by when. Link a sales order if the row is made for one.</p>
+        <p class="muted small">One row per product: how many to make and by when. Link a sales order if the row is made for one.
+          Only ${modWord} items are listed; an item missing? Set its <b>Made in</b> in <a href="#/production/master">Production master</a>.</p>
         <div class="scroll"><table class="lines planlines"><thead><tr><th>Product</th><th>Planned qty</th><th>Target date</th><th>Sales order</th><th>Note</th><th></th></tr></thead>
           <tbody id="rows">${lines.map(row).join("")}${row()}</tbody></table></div>
         <button type="button" class="btn small" id="add">＋ Add row</button>
@@ -411,7 +413,7 @@ export function planPages(ctx) {
     $("#add").onclick = () => $("#rows").insertAdjacentHTML("beforeend", row());
     $("#f").addEventListener("click", (e) => { if (e.target.classList.contains("rm")) e.target.closest("tr").remove(); });
     $("#copy").onclick = async (e) => {
-      const prev = await api("GET", "/api/production?" + new URLSearchParams({ period: plan.period, date: addDays(plan.start_date, -1) }));
+      const prev = await api("GET", "/api/production?" + new URLSearchParams({ period: plan.period, date: addDays(plan.start_date, -1), module: plan.module }));
       if (!prev.lines.length) { e.target.textContent = `No plan last ${word}`; e.target.disabled = true; return; }
       $$("#rows tr").forEach((tr) => { if (!$("[name=product_id]", tr).value) tr.remove(); });
       $("#rows").insertAdjacentHTML("beforeend", prev.lines.map((l) => row({ product_id: l.product_id, planned_qty: l.planned_qty, notes: l.notes })).join(""));
