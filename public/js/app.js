@@ -327,6 +327,17 @@ function newCategoryOption(sel) {
 // "＋ New customer / vendor / item…" at the top of a pick list opens a pop-up to make it
 // without leaving the page; once saved it is added to the list(s) and picked.
 const QUICK_WORD = { customers: "customer", vendors: "vendor", products: "item" };
+/** Items made in-house: they have a material list (BOM). */
+const MADE = ["FG", "SA", "CP"];
+/** A short note at the bottom of the screen, for pages that don't redraw (e.g. after the pop-up). */
+function toast(html, ms = 9000) {
+  document.querySelector(".toast")?.remove();
+  const t = document.createElement("div");
+  t.className = "toast"; t.innerHTML = `<span>${html}</span><button type="button" title="Close">✕</button>`;
+  document.body.append(t);
+  t.querySelector("button").onclick = () => t.remove();
+  setTimeout(() => t.remove(), ms);
+}
 const QUICK_SKIP = new Set(["notes", "active"]);
 const newOpt = (master) => (can(master, "edit") ? `<option value="__new" class="qnew">＋ New ${QUICK_WORD[master]}…</option>` : "");
 
@@ -376,7 +387,8 @@ function quickCreate(master, preset = {}) {
       busy(btn, true, "Saving…");
       try {
         const res = await api("POST", `/api/m/${master}`, body);
-        flash(`${m.singular} ${res.code} created and picked.`);
+        toast(`✓ ${h(m.singular)} <b>${h(res.code)}</b> created and picked.` + (master === "products" && MADE.includes(body.category)
+          ? ` <a href="#/m/products/${res.id}?bom=1" target="_blank" rel="noopener">➜ Add its material list</a> <small>(opens in a new tab, this page stays)</small>` : ""));
         done({ ...body, id: res.id, code: res.code });
       } catch (err) {
         busy(btn, false);
@@ -474,7 +486,10 @@ pages.masterForm = async (master, id) => {
       const res = row ? await api("PUT", `/api/m/${master}/${row.id}`, body) : await api("POST", `/api/m/${master}`, body);
       flash(row ? `${m.singular} saved.` : `${m.singular} ${res.code} created.`);
       if (again) { location.hash = `#/m/${master}/new?category=${body.category || ""}&t=${Date.now()}`; }
-      else location.hash = `#/m/${master}`;
+      else if (!row && master === "products" && MADE.includes(body.category)) {
+        flash(`${m.singular} ${res.code} created. Now add its material used per piece below.`);
+        location.hash = `#/m/products/${res.id}?bom=1`;
+      } else location.hash = `#/m/${master}`;
     } catch (err) {
       busy(btn, false);
       $("#err").innerHTML = errorBox(err.data?.errors || [err.message]);
@@ -492,7 +507,17 @@ pages.masterForm = async (master, id) => {
     if (master === "products") $("#f [name=category]")?.addEventListener("change", showNext);
     showNext();
   }
-  if (master === "products" && row && ["FG", "SA"].includes(row.category)) await more.bomCard(row, editable);
+  if (master === "products" && row && MADE.includes(row.category)) {
+    await more.bomCard(row, editable);
+    if (p.get("bom")) document.querySelector("#bomlines")?.closest("section, .card")?.scrollIntoView({ block: "start" });
+  }
+  if (master === "products" && !row && editable) {
+    // new item: say where its material list goes (it needs the item code first)
+    $("main").insertAdjacentHTML("beforeend", `<section class="card bomhint" ${MADE.includes($("#f [name=category]").value) ? "" : "hidden"}><h2>Material used per piece</h2>
+      <p class="muted">Sub-assemblies, child parts and finished goods have a material list (raw material, bought-out parts, other parts).
+      Press <b>💾 Save</b> and this item opens with its material list ready to fill.</p></section>`);
+    $("#f [name=category]").addEventListener("change", (e) => { $(".bomhint").hidden = !MADE.includes(e.target.value); });
+  }
   if ($("#del")) $("#del").onclick = async () => {
     if (!confirm(`Delete ${row.code}?`)) return;
     const res = await api("DELETE", `/api/m/${master}/${row.id}`);
