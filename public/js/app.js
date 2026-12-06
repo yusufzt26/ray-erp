@@ -15,6 +15,7 @@ import { stockCheckPage } from "./stockcheck.js";
 import { DASHBOARDS, renderBrief, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
 import { startUpdateCheck } from "./update.js";
+import { mountSearch, searchHtml } from "./search.js";
 import { bellHtml, forgetDevice, homeBanner, mountBell, startNotifications, stopNotifications, wireHomeBanner } from "./notify.js";
 
 // ------------------------------------------------------------------ helpers
@@ -108,7 +109,11 @@ function layout(body) {
     ${navGroup("Purchase", "purchase", can("vendor_invoice") ? `<a href="#/purchase-register" class="${on("#/purchase-register")}">📉 Purchase Register</a>` : "")}
     ${can("stock") || can("production") || can("sales_invoice") || can("accounts") || can("costing") ? '<div class="sec">Stock & Accounts</div>' : ""}
     ${can("stock") ? `<a href="#/stock" class="${on("#/stock")}">📊 Stock</a>` : ""}
-    ${can("production") ? `<a href="#/production" class="${on("#/production")}">🏭 Production</a>` : ""}
+    ${can("production") ? (() => { const m = /[?&]mod=as\b/.test(r) || (r.startsWith("#/production") && !/[?&]mod=pf\b/.test(r) && localStorage.getItem("prod_mod") === "as") ? "as" : "pf";
+      const board = r.startsWith("#/production") && !r.startsWith("#/production/");
+      return `<a href="#/production" class="${r.startsWith("#/production/") ? "on" : ""}">🏭 Production</a>
+      <a href="#/production?mod=pf" class="subnav ${board && m === "pf" ? "on" : ""}">🔧 Pipe forming</a>
+      <a href="#/production?mod=as" class="subnav ${board && m === "as" ? "on" : ""}">🔩 Assembly</a>`; })() : ""}
     ${can("sales_invoice") ? `<a href="#/sales-register" class="${on("#/sales-register")}">📈 Sales Register</a>` : ""}
     ${can("costing") ? `<a href="#/costing" class="${on("#/costing")}">💹 Profit & Material Cost</a>` : ""}
     ${can("accounts") ? `<a href="#/accounts" class="${on("#/accounts") || on("#/payments")}">💰 Accounts</a>
@@ -125,6 +130,7 @@ function layout(body) {
     <header class="top">
       <button class="menu-btn" aria-label="Menu" onclick="document.body.classList.toggle('nav-open')">☰</button>
       <a class="brand" href="#/"><img src="/mark.png?v=2" alt=""> ${h(S.settings.company_name || "Ray Precicomp")} <span>ERP</span></a>
+      ${searchHtml()}
       ${themeBtnHtml()}
       ${bellHtml()}
       <div class="who">${h(S.user.full_name)} · <b>${h(S.user.role)}</b> · <a href="#/password">Password</a> · <a href="#" id="logout">Log out</a></div>
@@ -134,6 +140,7 @@ function layout(body) {
   shownFlashes = flashes; flashes = [];
   addInstallButton();
   mountBell();
+  mountSearch({ can, S, api });
   mountThemeBtn((t) => { if (S.user) S.user.theme = t; api("PUT", "/api/me/theme", { theme: t }).catch(() => {}); });
   $("#logout").onclick = async (e) => { e.preventDefault(); await forgetDevice(); stopNotifications(); await api("POST", "/api/logout", {}); S.user = null; location.hash = "#/login"; };
 }
@@ -507,6 +514,7 @@ pages.masterForm = async (master, id) => {
     if (master === "products") $("#f [name=category]")?.addEventListener("change", showNext);
     showNext();
   }
+  if (master === "products" && row && (Number(row.purchasable) || !MADE.includes(row.category))) await more.suppliersCard(row, editable);
   if (master === "products" && row && MADE.includes(row.category)) {
     await more.bomCard(row, editable);
     if (p.get("bom")) document.querySelector("#bomlines")?.closest("section, .card")?.scrollIntoView({ block: "start" });

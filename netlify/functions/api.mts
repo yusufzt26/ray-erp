@@ -208,6 +208,44 @@ route("GET", "/api/dashboard", async (c) => {
   return json({ counts, recent });
 });
 
+// ---------------------------------------------------------------- quick search (top bar)
+// A few records matching the typed text, only from modules this role can open. Numbers that start with the text come first.
+route("GET", "/api/search", async (c) => {
+  if (!c.user) fail(401, "Please log in.");
+  const text = str(new URL(c.req.url).searchParams.get("q")).slice(0, 60);
+  if (text.length < 2) return json({ rows: [] });
+  const like = `%${text}%`, starts = `${text}%`;
+  const can = (m: string) => (c.perms[m] || "none") !== "none";
+  const dmy = (d: string | null) => (d ? d.split("-").reverse().join("/") : "");
+  const out: any[] = [];
+  if (can("sales_invoice")) {
+    for (const r of await q(`SELECT i.id, i.inv_no, to_char(i.inv_date, 'YYYY-MM-DD') AS d, i.total, COALESCE(NULLIF(cu.name, ''), SPLIT_PART(COALESCE(i.bill_to, ''), E'\n', 1)) AS party
+        FROM invoices i LEFT JOIN customers cu ON cu.id = i.customer_id
+        WHERE i.inv_no ILIKE $1 OR i.po_no ILIKE $1 OR cu.name ILIKE $1 ORDER BY (i.inv_no ILIKE $2) DESC, i.id DESC LIMIT 4`, [like, starts]))
+      out.push({ icon: "🧾", label: `${r.inv_no} · ${r.party || ""}`, sub: `Sales invoice ${dmy(r.d)}`, href: `#/invoices/${r.id}` });
+    for (const r of await q(`SELECT id, pi_no, to_char(pi_date, 'YYYY-MM-DD') AS d, party_name FROM proformas
+        WHERE pi_no ILIKE $1 OR party_name ILIKE $1 OR po_no ILIKE $1 ORDER BY (pi_no ILIKE $2) DESC, id DESC LIMIT 2`, [like, starts]))
+      out.push({ icon: "📄", label: `${r.pi_no} · ${r.party_name || ""}`, sub: `Proforma ${dmy(r.d)}`, href: `#/proforma/${r.id}` });
+  }
+  const types = Object.keys(DOC_TYPES).filter(can);
+  if (types.length)
+    for (const r of await q(`SELECT id, doc_type, ref_no, doc_no, to_char(doc_date, 'YYYY-MM-DD') AS d, party_name FROM documents
+        WHERE doc_type = ANY($3) AND (ref_no ILIKE $1 OR doc_no ILIKE $1 OR party_name ILIKE $1)
+        ORDER BY (ref_no ILIKE $2 OR doc_no ILIKE $2) DESC, id DESC LIMIT 5`, [like, starts, types])) {
+      const t = (DOC_TYPES as any)[r.doc_type];
+      const no = r.doc_no && r.doc_no !== r.ref_no ? `${r.ref_no} (${r.doc_no})` : r.ref_no;
+      out.push({ icon: t.icon, label: `${no || ""} · ${r.party_name || ""}`, sub: `${t.singular} ${dmy(r.d)}`, href: `#/d/${r.doc_type}/${r.id}` });
+    }
+  for (const [key, m] of Object.entries(MASTERS) as any) {
+    if (!can(key)) continue;
+    const extra = key === "products" ? " OR customer_part_no ILIKE $1 OR drawing_no ILIKE $1" : " OR gstin ILIKE $1";
+    for (const r of await q(`SELECT id, code, name${key === "products" ? ", customer_part_no AS part" : ""} FROM ${m.table}
+        WHERE active = 1 AND (code ILIKE $1 OR name ILIKE $1${extra}) ORDER BY (code ILIKE $2 OR name ILIKE $2) DESC, name LIMIT 3`, [like, starts]))
+      out.push({ icon: m.icon, label: `${r.name}`, sub: `${m.singular} ${r.code || ""}${r.part ? " · " + r.part : ""}`, href: `#/m/${key}/${r.id}` });
+  }
+  return json({ rows: out.slice(0, 10) });
+});
+
 // ---------------------------------------------------------------- masters
 route("GET", "/api/m/:master", async (c) => {
   const m = masterOf(c.params.master);
@@ -1422,26 +1460,44 @@ const PLAN_LINES_SQL = `SELECT l.id, l.plan_id, l.line_no, l.product_id, p.code,
     to_char(l.target_date, 'YYYY-MM-DD') AS target_date, l.order_id, d.doc_no AS order_no, d.party_name AS order_party, l.notes,
     COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0) AS done
   FROM production_plan_lines l JOIN products p ON p.id = l.product_id LEFT JOIN documents d ON d.id = l.order_id`;
-const PLAN_TOTALS_SQL = `SELECT pl.id, pl.period, to_char(pl.start_date, 'YYYY-MM-DD') AS start_date, to_char(pl.end_date, 'YYYY-MM-DD') AS end_date, pl.status,
+const PLAN_TOTALS_SQL = `SELECT pl.id, pl.period, pl.module, to_char(pl.start_date, 'YYYY-MM-DD') AS start_date, to_char(pl.end_date, 'YYYY-MM-DD') AS end_date, pl.status,
     COUNT(l.id) AS lines, COALESCE(SUM(l.planned_qty), 0) AS planned,
     COALESCE(SUM(LEAST(l.planned_qty, COALESCE(g.done, 0))), 0) AS done,
     COUNT(l.id) FILTER (WHERE l.target_date < $1 AND COALESCE(g.done, 0) < l.planned_qty) AS late
   FROM production_plans pl LEFT JOIN production_plan_lines l ON l.plan_id = pl.id
   LEFT JOIN (SELECT line_id, SUM(qty) AS done FROM production_logs GROUP BY line_id) g ON g.line_id = l.id`;
 
+/** Which production module makes an item: Pipe forming (PF) or Assembly (AS). Set per item in Production master;
+ * when not set: an item whose material list holds only raw material (tube) is formed, anything with parts in it is
+ * assembled; with no material list a child part is formed and anything else is assembled. */
+const MADE_IN_AUTO_SQL = `CASE WHEN EXISTS (SELECT 1 FROM product_bom b JOIN products cp ON cp.id = b.component_id WHERE b.product_id = p.id AND cp.category <> 'RM') THEN 'AS'
+    WHEN EXISTS (SELECT 1 FROM product_bom b WHERE b.product_id = p.id) OR p.category = 'CP' THEN 'PF' ELSE 'AS' END`;
+const MADE_IN_SQL = `COALESCE(p.made_in, ${MADE_IN_AUTO_SQL})`;
+const prodModule = (v: unknown) => { const m = str(v).toUpperCase(); return m === "PF" || m === "AS" ? m : ""; };
+async function madeInMap() {
+  const rows = await q(`SELECT p.id, ${MADE_IN_SQL} AS m FROM products p WHERE p.category <> 'SV'`);
+  return Object.fromEntries(rows.map((r) => [r.id, r.m]));
+}
+
 route("GET", "/api/production", async (c) => {
   require(c, "production");
   const sp = new URL(c.req.url).searchParams;
+  const mod = prodModule(sp.get("module")) || "PF";
   const period = planPeriod(sp.get("period"));
   const { start, end } = planRange(period, isoDate(sp.get("date")) || todayIso());
-  const plan = await one(`SELECT pl.id, pl.period, pl.status, pl.notes, to_char(pl.start_date, 'YYYY-MM-DD') AS start_date, u.full_name AS by_user
-    FROM production_plans pl LEFT JOIN users u ON u.id = pl.created_by WHERE pl.period = $1 AND pl.start_date = $2`, [period, start]);
+  const plan = await one(`SELECT pl.id, pl.period, pl.module, pl.status, pl.notes, to_char(pl.start_date, 'YYYY-MM-DD') AS start_date, u.full_name AS by_user
+    FROM production_plans pl LEFT JOIN users u ON u.id = pl.created_by WHERE pl.period = $1 AND pl.start_date = $2 AND pl.module = $3`, [period, start, mod]);
   const lines = plan ? await q(PLAN_LINES_SQL + " WHERE l.plan_id = $1 ORDER BY l.line_no, l.id", [plan.id]) : [];
   const logs = lines.length ? await q(`SELECT g.id, g.line_id, to_char(g.log_date, 'YYYY-MM-DD') AS log_date, g.qty, g.shift, g.operator, g.remarks, u.full_name AS by_user
     FROM production_logs g LEFT JOIN users u ON u.id = g.created_by WHERE g.line_id = ANY($1) ORDER BY g.log_date, g.id`, [lines.map((l) => l.id)]) : [];
+  const made_in = await madeInMap();
   for (const l of lines) { l.done = Number(l.done); l.planned_qty = Number(l.planned_qty); l.logs = logs.filter((g) => g.line_id === l.id); }
-  const others = await q(PLAN_TOTALS_SQL + " GROUP BY pl.id ORDER BY pl.start_date DESC, pl.period LIMIT 12", [todayIso()]);
-  return json({ period, start, end, today: todayIso(), plan, lines, others, needs: lines.length ? await planNeeds(lines) : null });
+  // both modules' plans of this week / month, for the two switch cards
+  const modules: Record<string, any> = { PF: null, AS: null };
+  for (const r of await q(PLAN_TOTALS_SQL + " WHERE pl.period = $2 AND pl.start_date = $3 GROUP BY pl.id", [todayIso(), period, start]))
+    modules[r.module] = { status: r.status, rows: Number(r.lines), planned: Number(r.planned), done: Number(r.done) };
+  const others = await q(PLAN_TOTALS_SQL + " WHERE pl.module = $2 GROUP BY pl.id ORDER BY pl.start_date DESC, pl.period LIMIT 12", [todayIso(), mod]);
+  return json({ period, start, end, today: todayIso(), plan, lines, module: mod, modules, made_in, others, needs: lines.length ? await otherModuleLeft(plan?.id ?? null, await planNeeds(lines)) : null });
 });
 
 /** Working hours (qty x cycle time) and material a plan needs, against stock now. Material goes down every level:
@@ -1500,7 +1556,40 @@ async function planNeeds(lines: any[]) {
     return { id: p.id, code: p.code, name: p.name, uom: p.uom, category: p.category, level: m.level, sub: isSub,
       need_plan: r3(m.plan), need_left: r3(m.left), stock: r3(inStock), short: r3(isSub ? m.make : Math.max(0, m.left - inStock)) };
   }).sort((a, b) => Number(b.sub) - Number(a.sub) || a.level - b.level || String(a.category).localeCompare(b.category) || String(a.code).localeCompare(b.code));
+  await buyInfo(materials);
   return { hoursPlan: Math.round(hoursPlan * 10) / 10, hoursLeft: Math.round(hoursLeft * 10) / 10, noCycle, noBom, materials };
+}
+
+/** Quantity still to come on open purchase orders, per item (ordered minus received on GRN / vendor invoice made from the PO). */
+async function onOrderOf(ids: number[]) {
+  if (!ids.length) return new Map<number, number>();
+  const rows = await q(`SELECT pl.product_id, SUM(GREATEST(0, pl.qty - COALESCE((SELECT SUM(gl.qty) FROM document_lines gl JOIN documents g ON g.id = gl.document_id
+        WHERE g.parent_id = d.id AND g.doc_type IN ('grn', 'vendor_invoice') AND g.status <> 'Cancelled' AND gl.product_id = pl.product_id), 0))) AS left
+    FROM document_lines pl JOIN documents d ON d.id = pl.document_id
+    WHERE d.doc_type = 'purchase_order' AND COALESCE(d.status, '') NOT IN ('Received', 'Cancelled') AND pl.product_id = ANY($1) GROUP BY pl.product_id`, [ids]);
+  return new Map<number, number>(rows.map((r) => [Number(r.product_id), Number(r.left)]));
+}
+
+/** For a short item that is bought: what is already on order, what still has to be bought, and its suppliers (preferred first). */
+async function buyInfo(materials: any[]) {
+  const ids = materials.filter((m) => !m.sub).map((m) => m.id);
+  if (!ids.length) return;
+  const [flags, sup, onOrder] = await Promise.all([
+    q("SELECT id, purchasable, purchase_rate, gst_rate, hsn FROM products WHERE id = ANY($1)", [ids]),
+    q(`SELECT s.product_id, s.vendor_id, v.name, s.preferred, s.rate, s.lead_days FROM item_suppliers s JOIN vendors v ON v.id = s.vendor_id
+      WHERE s.product_id = ANY($1) AND v.active = 1 ORDER BY s.preferred DESC, s.rate NULLS LAST, v.name`, [ids]),
+    onOrderOf(ids),
+  ]);
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  for (const m of materials) {
+    if (m.sub) continue;
+    const f = flags.find((x) => x.id === m.id);
+    m.bought = !!f?.purchasable;
+    m.on_order = r3(onOrder.get(m.id) || 0);
+    m.to_buy = r3(Math.max(0, m.short - m.on_order));
+    m.rate = f?.purchase_rate ?? null;
+    m.suppliers = sup.filter((s) => s.product_id === m.id).map((s) => ({ vendor_id: s.vendor_id, name: s.name, preferred: s.preferred, rate: s.rate, lead_days: s.lead_days }));
+  }
 }
 
 /** Customer demand: every open sales order line still to dispatch, against finished stock and what plans already cover.
@@ -1539,6 +1628,73 @@ async function customerDemand() {
   return rows;
 }
 
+// ---- suppliers of an item: several per item, one preferred
+route("GET", "/api/items/:id/suppliers", async (c) => {
+  require(c, "products");
+  const id = Number(c.params.id);
+  const rows = await q(`SELECT s.vendor_id, v.code, v.name, s.preferred, s.rate, s.lead_days, s.vendor_part_no,
+      (SELECT json_build_object('rate', l.rate, 'date', to_char(d.doc_date, 'YYYY-MM-DD'), 'ref', d.ref_no, 'id', d.id) FROM document_lines l JOIN documents d ON d.id = l.document_id
+        WHERE d.doc_type = 'purchase_order' AND d.party_id = s.vendor_id AND l.product_id = s.product_id AND COALESCE(d.status, '') <> 'Cancelled'
+        ORDER BY d.doc_date DESC NULLS LAST, d.id DESC LIMIT 1) AS last_po
+    FROM item_suppliers s JOIN vendors v ON v.id = s.vendor_id WHERE s.product_id = $1 ORDER BY s.preferred DESC, v.name`, [id]);
+  const vendors = await q("SELECT id, code, name FROM vendors WHERE active = 1 ORDER BY name");
+  return json({ rows, vendors, on_order: (await onOrderOf([id])).get(id) || 0 });
+});
+
+route("PUT", "/api/items/:id/suppliers", async (c) => {
+  require(c, "products", "edit");
+  const id = Number(c.params.id);
+  if (!(await one("SELECT id FROM products WHERE id = $1", [id]))) fail(404, "Item not found");
+  const seen = new Set<number>();
+  const rows: any[] = [];
+  for (const r of (Array.isArray(c.body.rows) ? c.body.rows : []).slice(0, 50)) {
+    const v = num(r.vendor_id);
+    if (!v) continue;
+    if (seen.has(v)) fail(400, "The same supplier is listed twice.");
+    seen.add(v);
+    const rate = num(r.rate), lead = num(r.lead_days);
+    if ((rate !== null && rate < 0) || (lead !== null && lead < 0)) fail(400, "Rate and lead time cannot be below zero.");
+    rows.push({ v, preferred: !!r.preferred, rate, lead: lead === null ? null : Math.round(lead), part: str(r.vendor_part_no).slice(0, 80) || null });
+  }
+  // exactly one preferred: the one ticked, else the first
+  const pi = Math.max(0, rows.findIndex((r) => r.preferred));
+  rows.forEach((r, i) => (r.preferred = i === pi));
+  await tx(async (query) => {
+    await query("DELETE FROM item_suppliers WHERE product_id = $1", [id]);
+    for (const r of rows)
+      await query("INSERT INTO item_suppliers (product_id, vendor_id, preferred, rate, lead_days, vendor_part_no) VALUES ($1,$2,$3,$4,$5,$6)", [id, r.v, r.preferred, r.rate, r.lead, r.part]);
+    if (rows.length) await query("UPDATE products SET purchasable = 1 WHERE id = $1", [id]); // a supplier means we buy it
+  });
+  return json({ ok: true });
+});
+
+/** Parts the other module's plan of the same week / month is still to make (e.g. formed pipes for an assembly plan):
+ * shown beside a part that stock does not cover. */
+async function otherModuleLeft(planId: number | null, needs: any) {
+  if (!planId || !needs) return needs;
+  const rows = await q(`SELECT l.product_id, SUM(GREATEST(0, l.planned_qty - COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0))) AS left
+    FROM production_plans me JOIN production_plans o ON o.period = me.period AND o.start_date = me.start_date AND o.module <> me.module
+    JOIN production_plan_lines l ON l.plan_id = o.id WHERE me.id = $1 GROUP BY l.product_id`, [planId]);
+  const mod = (await one("SELECT module FROM production_plans WHERE id = $1", [planId]))?.module;
+  for (const m of needs.materials) {
+    const r = rows.find((x) => Number(x.product_id) === Number(m.id));
+    if (r && Number(r.left) > 0) { m.other_plan_left = Number(r.left); m.other_module = mod === "AS" ? "Pipe forming" : "Assembly"; }
+  }
+  return needs;
+}
+
+/** Parts / material the rows being typed on the plan page need, against stock now (nothing saved). */
+route("POST", "/api/production/needs", async (c) => {
+  require(c, "production");
+  const rows = (Array.isArray(c.body.lines) ? c.body.lines : []).slice(0, 300)
+    .map((l: any) => ({ product_id: num(l.product_id), planned_qty: num(l.planned_qty) || 0, done: Math.max(0, num(l.done) || 0), order_id: num(l.order_id) }))
+    .filter((l: any) => l.product_id && l.planned_qty > 0);
+  if (!rows.length) return json({ needs: null });
+  const info = await q("SELECT id, code, cycle_time FROM products WHERE id = ANY($1)", [rows.map((l: any) => l.product_id)]);
+  const lines = rows.map((l: any) => { const p = info.find((x) => x.id === l.product_id); return { ...l, code: p?.code || "", cycle_time: p?.cycle_time }; });
+  return json({ needs: await otherModuleLeft(num(c.body.plan_id), await planNeeds(lines)) });
+});
+
 route("GET", "/api/production/demand", async (c) => {
   require(c, "production");
   return json({ rows: await customerDemand(), today: todayIso() });
@@ -1570,7 +1726,7 @@ route("POST", "/api/production/:id/add", async (c) => {
 // ---- production master: cycle time and material per piece of each item made in-house
 route("GET", "/api/production/master", async (c) => {
   require(c, "production");
-  const rows = await q(`SELECT p.id, p.code, p.name, p.category, p.uom, p.cycle_time,
+  const rows = await q(`SELECT p.id, p.code, p.name, p.category, p.uom, p.cycle_time, p.made_in, ${MADE_IN_AUTO_SQL} AS made_in_auto,
       (SELECT json_agg(json_build_object('code', cp.code, 'name', cp.name, 'qty', b.qty_per, 'uom', cp.uom, 'cat', cp.category) ORDER BY cp.category DESC, b.id)
         FROM product_bom b JOIN products cp ON cp.id = b.component_id WHERE b.product_id = p.id) AS bom
     FROM products p WHERE p.active = 1 AND p.category <> 'SV'
@@ -1581,16 +1737,20 @@ route("GET", "/api/production/master", async (c) => {
 
 route("PUT", "/api/production/master/:id", async (c) => {
   require(c, "production", "edit");
-  const ct = num(c.body.cycle_time);
-  if (ct !== null && ct < 0) fail(400, "Cycle time cannot be negative.");
-  const r = await one("UPDATE products SET cycle_time = $1 WHERE id = $2 RETURNING id", [ct || null, Number(c.params.id)]);
-  if (!r) fail(404, "Product not found");
+  const id = Number(c.params.id);
+  if (!(await one("SELECT id FROM products WHERE id = $1", [id]))) fail(404, "Product not found");
+  if ("made_in" in c.body) await q("UPDATE products SET made_in = $1 WHERE id = $2", [prodModule(c.body.made_in) || null, id]);
+  if ("cycle_time" in c.body) {
+    const ct = num(c.body.cycle_time);
+    if (ct !== null && ct < 0) fail(400, "Cycle time cannot be negative.");
+    await q("UPDATE products SET cycle_time = $1 WHERE id = $2", [ct || null, id]);
+  }
   return json({ ok: true });
 });
 
 route("GET", "/api/production/options", async (c) => {
   require(c, "production", "edit");
-  const products = await q("SELECT id, code, name, uom, category FROM products WHERE active = 1 AND category <> 'SV' ORDER BY (category IN ('FG','SA')) DESC, code");
+  const products = await q(`SELECT p.id, p.code, p.name, p.uom, p.category, ${MADE_IN_SQL} AS made_in FROM products p WHERE p.active = 1 AND p.category <> 'SV' ORDER BY (p.category IN ('FG','SA')) DESC, p.code`);
   const orders = await q(`SELECT id, doc_no, party_name, to_char(doc_date, 'YYYY-MM-DD') AS doc_date FROM documents
     WHERE doc_type = 'customer_po' AND COALESCE(status, '') <> 'Cancelled' ORDER BY doc_date DESC NULLS LAST, id DESC LIMIT 300`);
   return json({ products, orders });
@@ -1600,9 +1760,10 @@ route("POST", "/api/production", async (c) => {
   require(c, "production", "edit");
   const period = planPeriod(c.body.period);
   const { start, end } = planRange(period, isoDate(c.body.date) || todayIso());
-  const have = await one("SELECT id FROM production_plans WHERE period = $1 AND start_date = $2", [period, start]);
+  const mod = prodModule(c.body.module) || "PF";
+  const have = await one("SELECT id FROM production_plans WHERE period = $1 AND start_date = $2 AND module = $3", [period, start, mod]);
   if (have) return json({ id: have.id });
-  const row = await one("INSERT INTO production_plans (period, start_date, end_date, created_by) VALUES ($1,$2,$3,$4) RETURNING id", [period, start, end, c.user!.id]);
+  const row = await one("INSERT INTO production_plans (period, start_date, end_date, created_by, module) VALUES ($1,$2,$3,$4,$5) RETURNING id", [period, start, end, c.user!.id, mod]);
   return json({ id: row.id });
 });
 
@@ -1630,7 +1791,7 @@ route("GET", "/api/production/log", async (c) => {
   if (str(sp.get("shift"))) { params.push(str(sp.get("shift"))); where += ` AND g.shift = $${params.length}`; }
   if (str(sp.get("q"))) { params.push(`%${str(sp.get("q"))}%`); where += ` AND (g.operator ILIKE $${params.length} OR g.remarks ILIKE $${params.length} OR p.code ILIKE $${params.length} OR p.name ILIKE $${params.length})`; }
   const rows = await q(`SELECT g.id, to_char(g.log_date, 'YYYY-MM-DD') AS log_date, g.qty, COALESCE(g.rejected, 0) AS rejected, g.shift, g.operator, g.remarks, g.batch, g.line_id,
-      p.id AS product_id, p.code, p.name, p.uom, pl.period, to_char(pl.start_date, 'YYYY-MM-DD') AS plan_start, to_char(pl.end_date, 'YYYY-MM-DD') AS plan_end,
+      p.id AS product_id, p.code, p.name, p.uom, pl.period, pl.module AS plan_module, to_char(pl.start_date, 'YYYY-MM-DD') AS plan_start, to_char(pl.end_date, 'YYYY-MM-DD') AS plan_end,
       l.order_id, d.doc_no AS order_no, d.party_name AS order_party, u.full_name AS by_user,
       to_char(g.created_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH24:MI') AS entered_at,
       (SELECT json_agg(json_build_object('code', cp.code, 'name', cp.name, 'uom', cp.uom, 'qty', -m.qty) ORDER BY m.id) FROM stock_moves m JOIN products cp ON cp.id = m.product_id WHERE m.batch = g.batch AND m.kind = 'Consumed') AS used_items
@@ -1656,7 +1817,7 @@ const usedText = (i: { code: string; qty: number; uom: string; for_rejected: num
 
 route("GET", "/api/production/:id", async (c) => {
   require(c, "production");
-  const plan = await one(`SELECT id, period, status, notes, to_char(start_date, 'YYYY-MM-DD') AS start_date, to_char(end_date, 'YYYY-MM-DD') AS end_date
+  const plan = await one(`SELECT id, period, module, status, notes, to_char(start_date, 'YYYY-MM-DD') AS start_date, to_char(end_date, 'YYYY-MM-DD') AS end_date
     FROM production_plans WHERE id = $1`, [Number(c.params.id)]);
   if (!plan) fail(404, "Plan not found");
   const lines = await q(PLAN_LINES_SQL + " WHERE l.plan_id = $1 ORDER BY l.line_no, l.id", [plan.id]);
@@ -2000,8 +2161,9 @@ async function productionNow() {
   const today = todayIso();
   for (const period of ["week", "month"]) {
     const { start } = planRange(period, today);
-    const r = await one(PLAN_TOTALS_SQL + " WHERE pl.period = $2 AND pl.start_date = $3 GROUP BY pl.id", [today, period, start]);
-    if (r && Number(r.lines)) return { period, status: r.status, planned: Number(r.planned), done: Number(r.done), late: Number(r.late), lines: Number(r.lines) };
+    const rs = await q(PLAN_TOTALS_SQL + " WHERE pl.period = $2 AND pl.start_date = $3 GROUP BY pl.id", [today, period, start]);
+    const t = (k: string) => rs.reduce((s, r) => s + Number(r[k]), 0);
+    if (t("lines")) return { period, status: rs.some((r) => r.status === "Released") ? "Released" : "Draft", planned: t("planned"), done: t("done"), late: t("late"), lines: t("lines") };
   }
   return null;
 }
@@ -2164,9 +2326,9 @@ route("GET", "/api/dash/:view", async (c) => {
     out.production = await productionNow();
     out.planLines = [];
     for (const period of ["week", "month"]) {
-      const pl = await one("SELECT id FROM production_plans WHERE period = $1 AND start_date = $2", [period, planRange(period, today).start]);
-      if (!pl) continue;
-      const lines = await q(PLAN_LINES_SQL + " WHERE l.plan_id = $1 ORDER BY l.line_no, l.id", [pl.id]);
+      const pls = await q("SELECT id FROM production_plans WHERE period = $1 AND start_date = $2 ORDER BY module DESC", [period, planRange(period, today).start]);
+      if (!pls.length) continue;
+      const lines = await q(PLAN_LINES_SQL + " WHERE l.plan_id = ANY($1) ORDER BY l.plan_id, l.line_no, l.id", [pls.map((p) => p.id)]);
       if (!lines.length) continue;
       out.planLines = lines.map((l) => ({ code: l.code, name: l.name, uom: l.uom, planned: Number(l.planned_qty), done: Number(l.done), target: l.target_date, order_no: l.order_no }));
       break;

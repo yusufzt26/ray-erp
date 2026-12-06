@@ -8,6 +8,7 @@ const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<"
 const qtyFmt = (n) => Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
 const dmy = (iso) => (iso ? iso.split("-").reverse().join("/") : "");
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const MODWORD = { PF: "Pipe forming", AS: "Assembly" };
 const params = () => new URLSearchParams(location.hash.split("?")[1] || "");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const FULL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -42,7 +43,10 @@ export function planPages(ctx) {
   /** A button that asks "sure?" on the page (no popup) before doing something that can't be undone. */
   const armed = (b, text) => { if (b.dataset.armed) return true; b.dataset.armed = "1"; b.dataset.orig = b.innerHTML; b.textContent = text; b.classList.add("danger");
     setTimeout(() => { if (b.isConnected && !b.disabled) { delete b.dataset.armed; b.innerHTML = b.dataset.orig; b.classList.remove("danger"); } }, 5000); return false; };
-  const boardHref = (period, date) => `#/production?period=${period}&date=${date}`;
+  // Production has two modules, Pipe forming and Assembly: each shows only the items it makes (Production master, "Made in")
+  const MODS = { pf: ["PF", "🔧 Pipe forming", "pipe forming"], as: ["AS", "🔩 Assembly", "assembly"] };
+  const curMod = () => { const m = params().get("mod") || localStorage.getItem("prod_mod"); return MODS[m] ? m : "pf"; };
+  const boardHref = (period, date, mod = curMod()) => `#/production?mod=${mod}&period=${period}&date=${date}`;
 
   // ============================================================== PRODUCTION (one page)
   // Plan for the week / month on top, one entry bar to log what was made, and every entry of the
@@ -62,20 +66,29 @@ export function planPages(ctx) {
     const p = params();
     const period = p.get("period") === "month" ? "month" : "week";
     const editable = can("production", "edit");
-    const d = await api("GET", "/api/production?" + new URLSearchParams({ period, date: p.get("date") || today() }));
+    const mod = curMod(), [MOD, modTitle, modWord] = MODS[mod];
+    try { localStorage.setItem("prod_mod", mod); } catch { /* private mode */ }
+    const d = await api("GET", "/api/production?" + new URLSearchParams({ period, date: p.get("date") || today(), module: MOD }));
+    const inMod = (pid) => (d.made_in[pid] || "AS") === MOD;
+
     const canScrap = can("stock", "edit");
-    const [{ rows: entries }, opts, { rows: demand }, { rows: moves }] = await Promise.all([
+    let [{ rows: entries }, opts, { rows: demand }, { rows: moves }] = await Promise.all([
       api("GET", "/api/production/log?" + new URLSearchParams({ from: d.start, to: d.end })),
       editable ? api("GET", "/api/production/options") : Promise.resolve({ products: [] }),
       api("GET", "/api/production/demand"),
       can("stock") ? api("GET", "/api/stock/moves") : Promise.resolve({ rows: [] }),
     ]);
+    // entries of this module: those logged on its plan rows, and stand-alone ones for its items
+    entries = entries.filter((r) => (r.plan_module ? r.plan_module === MOD : inMod(r.product_id)));
+    demand = demand.filter((r) => inMod(r.product_id));
+    const modProducts = (opts.products || []).filter((x) => inMod(x.id));
     const scraps = moves.filter((m) => m.kind === "Scrap" && m.move_date >= d.start && m.move_date <= d.end);
     const { plan, lines } = d;
     const word = period === "month" ? "month" : "week";
     const isNow = d.start <= d.today && d.today <= d.end;
     const planned = lines.reduce((t, l) => t + l.planned_qty, 0);
     const done = lines.reduce((t, l) => t + Math.min(l.done, l.planned_qty), 0);
+    // (lines, entries, demand and material are this module's only)
     const late = lines.filter((l) => rowStatus(l, d.today)[1] === "late").length;
     const overall = pct(done, planned);
     const released = plan?.status === "Released";
@@ -111,7 +124,7 @@ export function planPages(ctx) {
       <summary><b>⚠ Rejected while making</b> <span class="muted small">${rejects.length ? `${qtyFmt(rejects.reduce((t, r) => t + r.rejected, 0))} pieces this ${word}` : `none this ${word}`} · not into stock, but their material (RM / parts) is used up: BOM × rejected</span></summary>
       ${editable ? `<form id="rejf" class="efields">
         <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
-        <label class="grow">Product <select name="product_id" required><option value="">— pick product —</option>${opts.products.map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</select></label>
+        <label class="grow">Product <select name="product_id" required><option value="">— pick product —</option>${modProducts.map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</select></label>
         <label>Rejected <input name="rejected" inputmode="decimal" class="qty" required></label>
         <label class="grow">Reason <input name="remarks" placeholder="e.g. short shot, leak test fail"></label>
         <button class="btn primary">💾 Log rejected</button>
@@ -154,8 +167,8 @@ export function planPages(ctx) {
     }).join("");
 
     const planBlock = !plan ? `<div class="card empty">
-        <p><b>No plan for this ${word}.</b> ${editable ? `Production is logged against a plan: make this ${word}'s plan and release it.` : ""}</p>
-        ${editable ? `<button class="btn" id="make">＋ Make this ${word}'s plan</button>` : ""}
+        <p><b>No ${modWord} plan for this ${word}.</b> ${editable ? `${modTitle.slice(3)} is logged against its own plan: make this ${word}'s ${modWord} plan and release it.` : ""}</p>
+        ${editable ? `<button class="btn" id="make">＋ Make this ${word}'s ${modWord} plan</button>` : ""}
       </div>` : `
       <div class="overall card">
         <div class="ohead"><span>${isNow ? `This ${word}` : h(periodLabel(period, d.start, d.end))}: <b>${overall}% done</b></span>
@@ -195,12 +208,14 @@ export function planPages(ctx) {
             ${isAdmin() || !Number(o.done) ? `<button type="button" class="btn small delplan" data-id="${o.id}" data-done="${Number(o.done) ? 1 : 0}">🗑 Delete</button>` : ""}</td>` : ""}</tr>`; }).join("")}</table></div></details>` : "";
 
     layout(`
-      <div class="head"><h1>Production</h1>
+      <div class="head"><h1>Production <span class="muted">· ${modTitle.slice(3)}</span></h1>
         <div class="actions">
           <a class="btn" href="#/production/master">⚙️ Production master</a>
           ${plan && editable ? `<a class="btn" href="#/production/${plan.id}/edit">✏️ Edit plan</a>
             ${released ? '<button class="btn" id="draft">↩ Back to draft</button>' : '<button class="btn primary" id="release">✅ Release plan</button>'}` : ""}
         </div></div>
+      <nav class="modtabs">${Object.entries(MODS).map(([k, [M, t]]) => { const m = d.modules[M], mp = m ? pct(m.done, m.planned) : 0;
+        return `<a href="${boardHref(period, d.start, k)}" class="${k === mod ? "on" : ""}"><b>${t}</b><small>${m && m.rows ? `${m.status === "Released" ? "Released" : "Draft"} · ${m.rows} row${m.rows === 1 ? "" : "s"} · ${mp}% done` : m ? "Draft · no rows yet" : `no plan this ${word}`}</small></a>`; }).join("")}</nav>
       <div class="planbar">
         <div class="tabs ptabs"><a href="${boardHref("week", isNow || period === "week" ? d.today : d.start)}" class="${period === "week" ? "on" : ""}">Week</a>
           <a href="${boardHref("month", period === "month" ? d.today : d.start)}" class="${period === "month" ? "on" : ""}">Month</a></div>
@@ -242,10 +257,11 @@ export function planPages(ctx) {
       $("#elist").innerHTML = logTable(list);
       wireUndo(list);
     };
+    if (d.needs) wireBuy($(".ptab[data-tab=material]"), d.needs);
     $("#eflt").addEventListener("input", drawEntries);
     $("#eflt").onsubmit = (e) => e.preventDefault();
     drawEntries();
-    $("#exx").onclick = () => saveSheets(`production_${d.start}_to_${d.end}.xlsx`, [["Production", [
+    $("#exx").onclick = () => saveSheets(`${modWord.replace(" ", "_")}_${d.start}_to_${d.end}.xlsx`, [["Production", [
       ["Date", "Shift", "Item Code", "Product", "Qty", "Rejected", "UOM", "Operator", "Plan", "Sales Order", "Customer", "Remarks", "Material used", "Entered by", "Entered at"],
       ...shown().map((r) => [dmy(r.log_date), r.shift || "", r.code, r.name, r.qty, r.rejected || 0, r.uom || "", r.operator || "", r.plan_start ? `${r.period} ${dmy(r.plan_start)}` : "",
         r.order_no || "", r.order_party || "", r.remarks || "", r.consumed || "", r.by_user || "", r.entered_at || ""])]]], "xlsx");
@@ -254,7 +270,7 @@ export function planPages(ctx) {
       $$("#ptabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === k));
       $$(".ptab").forEach((el) => (el.hidden = el.dataset.tab !== k));
       const q = new URLSearchParams(location.hash.split("?")[1] || ""); q.set("tab", k);
-      history.replaceState(null, "", "#/production?" + q.toString());
+      q.set("mod", mod); history.replaceState(null, "", "#/production?" + q.toString());
     };
     $$("#ptabs a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showTab(a.dataset.tab); }));
     const showProduct = (pid) => { $("#eflt").product.value = pid; drawEntries(); showTab("entries"); };
@@ -327,7 +343,7 @@ export function planPages(ctx) {
       const rows = $$("input.dpick:checked").map((x) => ({ ...x.dataset }));
       busy(e.target, true, "Adding…");
       try {
-        const planId = plan?.id || (await api("POST", "/api/production", { period, date: d.start })).id;
+        const planId = plan?.id || (await api("POST", "/api/production", { period, date: d.start, module: MOD })).id;
         await api("POST", `/api/production/${planId}/add`, { rows });
         flash(`${rows.length} row${rows.length === 1 ? "" : "s"} added to the plan.${released ? "" : " Check them, then press Release plan."}`);
       } catch (err) { flash(err.message, "error"); }
@@ -338,7 +354,7 @@ export function planPages(ctx) {
     $("#jump").onchange = (e) => { if (e.target.value) location.hash = boardHref(period, e.target.value); };
     $("#make")?.addEventListener("click", async (e) => {
       busy(e.target, true, "Making…");
-      const { id } = await api("POST", "/api/production", { period, date: d.start });
+      const { id } = await api("POST", "/api/production", { period, date: d.start, module: MOD });
       location.hash = `#/production/${id}/edit`;
     });
     const setStatus = (status, msg) => async (e) => {
@@ -347,8 +363,8 @@ export function planPages(ctx) {
       catch (err) { flash(err.message, "error"); }
       route();
     };
-    $("#release")?.addEventListener("click", setStatus("Released", "Plan released. Entries now count toward it."));
-    $("#draft")?.addEventListener("click", setStatus("Draft", "Plan is back in draft."));
+    $("#release")?.addEventListener("click", setStatus("Released", `${modTitle.slice(3)} plan released. Entries now count toward it.`));
+    $("#draft")?.addEventListener("click", setStatus("Draft", `${modTitle.slice(3)} plan is back in draft.`));
     $$("button.delplan").forEach((b) => (b.onclick = async () => {
       if (!armed(b, b.dataset.done === "1" ? "Delete plan and its entries? Click again" : "Sure? Click again")) return;
       b.disabled = true;
@@ -365,8 +381,10 @@ export function planPages(ctx) {
     if (!can("production", "edit")) return ctx.forbidden();
     const [{ plan, lines }, { products, orders }] = await Promise.all([api("GET", `/api/production/${id}`), api("GET", "/api/production/options")]);
     const word = plan.period === "month" ? "month" : "week";
-    const back = boardHref(plan.period, plan.start_date);
-    const prodOpts = (sel) => '<option value="">— pick product —</option>' + products
+    const mk = plan.module === "AS" ? "as" : "pf", [, modTitle, modWord] = MODS[mk];
+    const back = boardHref(plan.period, plan.start_date, mk);
+    // this module's items; another item already on a row stays pickable
+    const prodOpts = (sel) => '<option value="">— pick product —</option>' + products.filter((p) => p.made_in === plan.module || String(sel) === String(p.id))
       .map((p) => `<option value="${p.id}" ${String(sel) === String(p.id) ? "selected" : ""}>${h(p.code)} · ${h(p.name)}</option>`).join("");
     const orderOpts = (sel) => '<option value="">— none —</option>' + orders
       .map((o) => `<option value="${o.id}" ${String(sel) === String(o.id) ? "selected" : ""}>${h(o.doc_no || "SO #" + o.id)} · ${h(o.party_name || "")}</option>`).join("");
@@ -379,11 +397,12 @@ export function planPages(ctx) {
       <td class="nowrap">${Number(l.done) > 0 ? `<span class="muted small" title="Finished quantity is logged on this row">${qtyFmt(l.done)} done</span>` : ""}
         ${!(Number(l.done) > 0) || isAdmin() ? `<button type="button" class="rm" title="${Number(l.done) > 0 ? "Remove the row. Its production entries stay in the log and in stock, without a plan." : "Remove"}">✕</button>` : ""}</td></tr>`;
     layout(`
-      <div class="head"><h1>${h(plan.period === "month" ? "Monthly" : "Weekly")} plan <small>${h(periodLabel(plan.period, plan.start_date, plan.end_date))}</small></h1>
+      <div class="head"><h1>${modTitle} · ${h(plan.period === "month" ? "monthly" : "weekly")} plan <small>${h(periodLabel(plan.period, plan.start_date, plan.end_date))}</small></h1>
         <div class="actions"><a class="btn" href="${back}">← Back to board</a></div></div>
       <div id="err"></div>
       <form id="f" class="card">
-        <p class="muted small">One row per product: how many to make and by when. Link a sales order if the row is made for one.</p>
+        <p class="muted small">One row per product: how many to make and by when. Link a sales order if the row is made for one.
+          Only ${modWord} items are listed; an item missing? Set its <b>Made in</b> in <a href="#/production/master">Production master</a>.</p>
         <div class="scroll"><table class="lines planlines"><thead><tr><th>Product</th><th>Planned qty</th><th>Target date</th><th>Sales order</th><th>Note</th><th></th></tr></thead>
           <tbody id="rows">${lines.map(row).join("")}${row()}</tbody></table></div>
         <button type="button" class="btn small" id="add">＋ Add row</button>
@@ -391,11 +410,32 @@ export function planPages(ctx) {
         <label class="full">Note for the floor <textarea name="plan_notes" rows="2">${h(plan.notes || "")}</textarea></label>
         <div class="buttons"><button class="btn primary">💾 Save plan</button><a class="btn" href="${back}">Cancel</a>
           <button type="button" class="btn" id="del" style="margin-left:auto">🗑 Delete plan</button></div>
-      </form>`);
+      </form>
+      <div id="pneeds"></div>`);
+    // parts this plan needs and whether stock has them, worked out again as rows are typed (BOM x planned qty, all levels)
+    const doneOf = new Map(lines.map((l) => [String(l.id), Number(l.done) || 0]));
+    let needT = 0, needSeq = 0;
+    const drawNeeds = async () => {
+      const seq = ++needSeq;
+      const rows = $$("#rows tr").map((tr) => ({ product_id: $("[name=product_id]", tr).value, planned_qty: $("[name=planned_qty]", tr).value,
+        order_id: $("[name=order_id]", tr).value, done: doneOf.get(tr.dataset.id) || 0 })).filter((r) => r.product_id && Number(r.planned_qty) > 0);
+      let n = null;
+      try { if (rows.length) n = (await api("POST", "/api/production/needs", { plan_id: plan.id, lines: rows })).needs; } catch { return; }
+      if (seq !== needSeq) return;
+      $("#pneeds").innerHTML = n ? needsBlock(n, word, null, `${plan.module === "AS" ? "Parts" : "Material"} needed for this ${modWord} plan · stock check`)
+        : `<p class="card muted">Add products and quantities above: the ${plan.module === "AS" ? "parts" : "material"} they need and the stock check show here.</p>`;
+      // a row opens the item's stock in a new tab, so the plan being typed is not lost
+      $$("#pneeds tr[data-href]").forEach((tr) => { tr.dataset.open = tr.dataset.href; tr.removeAttribute("data-href");
+        tr.onclick = (e) => { if (!e.target.closest(".buyline, a, button, input, select")) window.open(tr.dataset.open, "_blank"); }; });
+      if (n) wireBuy($("#pneeds"), n);
+    };
+    const needsSoon = () => { clearTimeout(needT); needT = setTimeout(drawNeeds, 350); };
+    ["input", "change", "click"].forEach((ev) => $("#f").addEventListener(ev, needsSoon)); // typing, picking, ✕ remove, add / copy rows
+    drawNeeds();
     $("#add").onclick = () => $("#rows").insertAdjacentHTML("beforeend", row());
     $("#f").addEventListener("click", (e) => { if (e.target.classList.contains("rm")) e.target.closest("tr").remove(); });
     $("#copy").onclick = async (e) => {
-      const prev = await api("GET", "/api/production?" + new URLSearchParams({ period: plan.period, date: addDays(plan.start_date, -1) }));
+      const prev = await api("GET", "/api/production?" + new URLSearchParams({ period: plan.period, date: addDays(plan.start_date, -1), module: plan.module }));
       if (!prev.lines.length) { e.target.textContent = `No plan last ${word}`; e.target.disabled = true; return; }
       $$("#rows tr").forEach((tr) => { if (!$("[name=product_id]", tr).value) tr.remove(); });
       $("#rows").insertAdjacentHTML("beforeend", prev.lines.map((l) => row({ product_id: l.product_id, planned_qty: l.planned_qty, notes: l.notes })).join(""));
@@ -500,19 +540,21 @@ export function planPages(ctx) {
       <div class="head"><h1>Production master <small>(${rows.length} items)</small></h1>
         <div class="actions">${can("products", "edit") ? '<a class="btn" href="#/m/products/new">＋ New item</a>' : ""}<a class="btn" href="#/production">← Production</a></div></div>
       <p class="muted small">For each item you make, finished goods, sub-assemblies and child parts: the <b>cycle time</b> for one piece, and the <b>material per piece</b>.
-        A sub-assembly or child part can go into another item's material list, so the BOM can be several levels deep. Press ✏️ Material to build it.</p>
+        A sub-assembly or child part can go into another item's material list, so the BOM can be several levels deep. Press ✏️ Material to build it.
+        <b>Made in</b> says which Production module makes it: Pipe forming or Assembly. Auto: only tube in its material list = Pipe forming, parts in it = Assembly.</p>
       <div class="tabs mtabs">${[["", "All"], ["FG", "Finished goods"], ["SA", "Sub-assemblies"], ["CP", "Child parts"], ["none", "⚠ No material list"]]
         .map(([k, l]) => `<a href="#" data-cat="${k}" class="${k ? "" : "on"}">${l} <small>(${rows.filter((r) => !k || (k === "none" ? !(r.bom || []).length : r.category === k)).length})</small></a>`).join("")}</div>
       <form class="filters" onsubmit="return false"><input id="mq" placeholder="Search item…"></form>
       <div class="scroll"><table class="grid master">
-        <tr><th>Item</th><th>Type</th><th class="num">Cycle time (sec / pc)</th><th class="num">Pcs / hour</th><th>Material per piece</th><th></th></tr>
+        <tr><th>Item</th><th>Type</th><th>Made in</th><th class="num">Cycle time (sec / pc)</th><th class="num">Pcs / hour</th><th>Material per piece</th><th></th></tr>
         ${rows.map((r) => `<tr data-id="${r.id}">
           <td><b>${h(r.code)}</b> · ${h(r.name)}</td><td>${h(r.category)}</td>
+          <td class="nowrap">${editable ? `<select class="madein">${[["", `Auto: ${MODWORD[r.made_in_auto]}`], ["PF", "🔧 Pipe forming"], ["AS", "🔩 Assembly"]].map(([v, l]) => `<option value="${v}" ${(r.made_in || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select><span class="saved" hidden>✓</span>` : h(MODWORD[r.made_in || r.made_in_auto])}</td>
           <td class="num">${editable ? `<input name="cycle_time" inputmode="decimal" class="qty ct" value="${r.cycle_time ?? ""}" placeholder="sec"><span class="saved" hidden>✓</span>` : h(r.cycle_time ?? "")}</td>
           <td class="num pph">${perHour(r.cycle_time)}</td>
           <td class="bomcell">${bomChips(r.bom)}</td>
           <td><a class="btn small" href="#/production/master/${r.id}">${editable ? "✏️ Material" : "View"}</a></td></tr>`).join("")
-          || '<tr><td colspan="6" class="muted">No finished goods, sub-assemblies or child parts yet. Add them in Products.</td></tr>'}
+          || '<tr><td colspan="7" class="muted">No finished goods, sub-assemblies or child parts yet. Add them in Products.</td></tr>'}
       </table></div>`);
     let mcat = "";
     const mfilter = () => { const t = $("#mq").value.toLowerCase(); $$("table.master tr[data-id]").forEach((tr) => {
@@ -521,6 +563,11 @@ export function planPages(ctx) {
       tr.hidden = !catOk || !tr.children[0].textContent.toLowerCase().includes(t); }); };
     $("#mq").oninput = mfilter;
     $$(".mtabs a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); mcat = a.dataset.cat; $$(".mtabs a").forEach((x) => x.classList.toggle("on", x === a)); mfilter(); }));
+    $$("select.madein").forEach((sel) => (sel.onchange = async () => {
+      const tr = sel.closest("tr"), ok = $(".saved", tr);
+      try { await api("PUT", `/api/production/master/${tr.dataset.id}`, { made_in: sel.value }); ok.hidden = false; setTimeout(() => (ok.hidden = true), 1500); }
+      catch (err) { flash(err.message, "error"); route(); }
+    }));
     $$("input.ct").forEach((inp) => (inp.onchange = async () => {
       const tr = inp.closest("tr"), ok = $(".saved", tr);
       try {
@@ -565,12 +612,12 @@ export function planPages(ctx) {
   }
 
   /** "What this plan needs": working hours and RM / BOP against stock now. */
-  function needsBlock(n, word, planId) {
+  function needsBlock(n, word, planId, title) {
     if (!n) return "";
     const shifts = n.hoursLeft ? Math.ceil((n.hoursLeft / 8) * 10) / 10 : 0;
     const short = n.materials.filter((m) => m.short > 0);
     return `<section class="needs card">
-      <h2>What this ${word}'s plan needs</h2>
+      <h2>${title ? h(title) : `What this ${word}'s plan needs`}</h2>
       <div class="kpis">
         <div class="kpi"><span>Working hours, full plan</span><b>${qtyFmt(n.hoursPlan)} h</b><small>planned qty × cycle time</small></div>
         <div class="kpi ${n.hoursLeft ? "info" : ""}"><span>Hours still to run</span><b>${qtyFmt(n.hoursLeft)} h</b><small>${shifts ? `≈ ${qtyFmt(shifts)} shifts of 8 h` : "nothing left"}</small></div>
@@ -580,13 +627,58 @@ export function planPages(ctx) {
       ${n.noBom.length ? `<p class="small warnline">🧾 No material per piece for ${h(n.noBom.join(", "))}, so the list below leaves them out. <a href="#/production/master">Set it in Production master</a>.</p>` : ""}
       ${n.materials.length ? `<div class="scroll"><table class="grid mini needtable">
         <tr><th>Material / sub-assembly</th><th>Type</th><th class="num">For full plan</th><th class="num">Still needed</th><th class="num">In stock</th><th class="num">Short</th></tr>
-        ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""} ${m.sub ? "subrow" : ""} lvl${Math.min(3, m.level || 1)}" data-href="#/stock/${m.id}"><td><b>${h(m.code)}</b> · ${h(m.name)}${m.sub ? '<span class="subtag">sub-assembly</span>' : ""}${(m.level || 1) > 1 ? '<span class="muted small"> (inside a sub-assembly)</span>' : ""}</td><td>${h(m.category)}</td>
-          <td class="num">${qtyFmt(m.need_plan)}</td><td class="num">${qtyFmt(m.need_left)} <span class="muted small">${h(m.uom || "")}</span></td>
-          <td class="num ${m.stock < 0 ? "neg" : ""}">${qtyFmt(m.stock)}</td>
-          <td class="num">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}${m.sub && m.short > 0 && planId ? `<div><button type="button" class="btn small addsub" data-product_id="${m.id}" data-qty="${m.short}" title="Add a plan row to make it">＋ Add to plan</button></div>` : ""}</td></tr>`).join("")}
+        ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""} ${m.sub ? "subrow" : ""} lvl${Math.min(3, m.level || 1)}" data-href="#/stock/${m.id}"><td class="nitem"><b>${h(m.code)}</b> · ${h(m.name)}${m.sub ? `<span class="subtag">${m.category === "CP" ? "child part" : "sub-assembly"}</span>` : ""}${(m.level || 1) > 1 ? '<span class="muted small"> (inside a sub-assembly)</span>' : ""}</td><td data-label="Type">${h(m.category)}</td>
+          <td class="num" data-label="Full plan">${qtyFmt(m.need_plan)}</td><td class="num" data-label="Still needed">${qtyFmt(m.need_left)} <span class="muted small">${h(m.uom || "")}</span></td>
+          <td class="num ${m.stock < 0 ? "neg" : ""}" data-label="In stock">${qtyFmt(m.stock)}</td>
+          <td class="num nshort">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}${buyCell(m)}${m.short > 0 && m.other_plan_left ? `<div class="small nowrap ${m.other_plan_left >= m.short ? "covered" : "muted"}">${h(m.other_module)} plan: ${qtyFmt(m.other_plan_left)} still to make${m.other_plan_left >= m.short ? " ✓" : ""}</div>` : ""}${m.sub && m.short > 0 && planId ? `<div><button type="button" class="btn small addsub" data-product_id="${m.id}" data-qty="${m.short}" title="Add a plan row to make it">＋ Add to plan</button></div>` : ""}</td></tr>`).join("")}
       </table></div>` : ""}
+      ${buyBar(n)}
       ${n.materials.some((m) => m.sub) ? '<p class="muted small">Sub-assemblies are taken from stock first. Only the pieces still to make add their own material, shown under them.</p>' : ""}
     </section>`;
+  }
+
+  // ---- buying what is short: open POs count first, then the preferred supplier is suggested; tick and make the POs
+  const canPO = () => can("purchase_order", "edit");
+  function buyCell(m) {
+    if (m.sub || !(m.short > 0)) return "";
+    const oo = m.on_order > 0 ? `<div class="small muted nowrap">On order: ${qtyFmt(m.on_order)}${m.to_buy > 0 ? "" : " ✓ covers it"}</div>` : "";
+    if (!(m.to_buy > 0)) return oo;
+    if (!m.bought) return oo + `<div class="small warnline nowrap">Not marked as bought: <a href="#/m/products/${m.id}">set it</a></div>`;
+    const s = m.suppliers || [];
+    if (!s.length) return oo + `<div class="small nowrap">🏭 <a href="#/m/products/${m.id}">Add a supplier</a> to buy ${qtyFmt(m.to_buy)}</div>`;
+    const pick = `<select class="buyvendor small">${s.map((x) => `<option value="${x.vendor_id}" data-rate="${x.rate ?? ""}">${x.preferred ? "⭐ " : ""}${h(x.name)}${x.rate != null ? ` · ₹ ${x.rate}` : ""}${x.lead_days != null ? ` · ${x.lead_days} d` : ""}</option>`).join("")}</select>`;
+    return oo + `<div class="buyline small">${canPO() ? `<label class="nowrap"><input type="checkbox" class="buypick" data-id="${m.id}" data-qty="${m.to_buy}" checked> Buy <b>${qtyFmt(m.to_buy)}</b> ${h(m.uom || "")}</label>` : `Buy <b>${qtyFmt(m.to_buy)}</b> ${h(m.uom || "")}`} from ${pick}</div>`;
+  }
+  function buyBar(n) {
+    const k = n.materials.filter((m) => !m.sub && m.to_buy > 0 && m.bought && m.suppliers?.length).length;
+    if (!k || !canPO()) return "";
+    return `<div class="addbar buybar"><button type="button" class="btn primary" id="makepo">🛒 Make purchase orders for ticked</button>
+      <span class="muted small">One PO per supplier, with the quantity to buy and the supplier's rate. Each opens for you to check and print.</span></div>`;
+  }
+  /** Wire the tick boxes and the Make purchase orders button inside el. */
+  function wireBuy(el, n) {
+    const btn = $("#makepo", el);
+    if (!btn) return;
+    const sync = () => { const c = $$(".buypick:checked", el).length; btn.disabled = !c; btn.textContent = `🛒 Make purchase order${c === 1 ? "" : "s"} for ${c} ticked item${c === 1 ? "" : "s"}`; };
+    $$(".buypick", el).forEach((x) => (x.onchange = sync)); sync();
+    $$(".buyline", el).forEach((x) => x.addEventListener("click", (e) => e.stopPropagation())); // ticking / picking does not open the item
+    btn.onclick = async () => {
+      const byVendor = new Map();
+      for (const x of $$(".buypick:checked", el)) {
+        const m = n.materials.find((y) => String(y.id) === x.dataset.id), sel = $(".buyvendor", x.closest("td"));
+        const rate = sel.selectedOptions[0].dataset.rate;
+        const v = sel.value;
+        if (!byVendor.has(v)) byVendor.set(v, []);
+        byVendor.get(v).push({ product_id: m.id, description: m.name, qty: Number(x.dataset.qty), uom: m.uom, rate: rate !== "" ? Number(rate) : (m.rate ?? null) });
+      }
+      busy(btn, true, "Making…");
+      const made = [];
+      try {
+        for (const [party_id, lines] of byVendor) made.push(await api("POST", "/api/d/purchase_order/save", { party_id, status: "Open", lines }));
+        flash(`Purchase order${made.length === 1 ? "" : "s"} made: ${made.map((r) => r.ref_no).join(", ")}. Check and print ${made.length === 1 ? "it" : "them"} from Purchase Orders.`);
+        location.hash = made.length === 1 ? `#/d/purchase_order/${made[0].id}` : "#/d/purchase_order";
+      } catch (err) { flash(err.message, "error"); busy(btn, false); }
+    };
   }
 
   /** Customer demand: open sales order lines still to dispatch, against finished stock and plans. */
