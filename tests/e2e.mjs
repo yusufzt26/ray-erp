@@ -148,13 +148,12 @@ await p.selectOption("#bomlines tr:first-child [name=component_id]", "2"); await
 await p.click("text=Save material list"); await p.waitForSelector("text=Material list saved");
 await p.screenshot({ path: join(SHOTS, "product_bom.png"), fullPage: true });
 ok(true, "material per piece saved");
-await p.goto(U + "/#/stock/entry"); await p.waitForSelector("text=Production done");
-await p.click("text=Production done");
-await p.selectOption("#l1 tr:first-child [name=product_id]", "1"); await p.fill("#l1 tr:first-child [name=qty]", "100");
-ok(await p.inputValue("#l2 tr:first-child [name=qty]") === "45" && await p.inputValue("#l2 tr:first-child [name=product_id]") === "2", "production works out 45 MTR used for 100 pcs");
+await p.goto(U + "/#/stock/entry"); await p.waitForSelector("text=Opening stock");
+ok(!(await p.isVisible("text=Production done")) && !(await p.isVisible("text=Rejected / scrap")), "stock entry offers no Production done or Rejected / scrap (production is logged on the Production page)");
 await p.screenshot({ path: join(SHOTS, "stock_entry.png"), fullPage: true });
-await p.click("button:has-text('Save entry')");
-await p.waitForSelector("text=Stock entry saved");
+// production logged on the Production page uses up material per piece (100 pcs x 0.45 = 45 MTR)
+await p.evaluate(async () => fetch("/api/production/daily", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "ray-erp" },
+  body: JSON.stringify({ date: "2026-01-05", confirm_warnings: true, lines: [{ product_id: 1, qty: 100 }] }) }));
 ok(Number((await stockOf(2)).balance) === Number(rm0.balance) - 45, "production uses up raw material");
 await p.screenshot({ path: join(SHOTS, "stock.png"), fullPage: true });
 await p.goto(U + "/#/stock/1"); await p.waitForSelector("text=in stock now");
@@ -180,12 +179,14 @@ await p.waitForSelector("table.master tr[data-id='1'] >> text=100");
 ok(true, "cycle time 36 sec gives 100 pcs / hour");
 await p.goto(U + "/#/production/master/1"); await p.waitForSelector("text=Material used per piece");
 ok((await p.inputValue("#bomlines tr:first-child [name=qty_per]")) === "0.45", "material per piece shown in the production master");
-await p.goto(U + "/#/production"); await p.waitForSelector("text=What this week's plan needs");
+await p.goto(U + "/#/production?tab=material"); await p.waitForSelector("text=What this week's plan needs");
 const needs = await p.textContent(".needs");
 ok(needs.includes("2 h") && needs.includes("No cycle time for BO-00001"), "working hours for the plan: 200 pcs x 36 sec = 2 h; missing cycle time flagged");
 ok(/PA12[\s\S]*90/.test(needs), "RM needed for the plan: 200 x 0.45 = 90 MTR");
 await p.screenshot({ path: join(SHOTS, "plan_needs.png"), fullPage: true });
 const fgP = Number((await stockOf(1)).balance), rmP = Number((await stockOf(2)).balance);
+await p.goto(U + "/#/production?tab=plan"); await p.waitForSelector("#entry");
+ok(!(await p.isVisible("#ptabs a[data-tab=material].on")) && await p.isVisible("#ptabs a[data-tab=plan].on"), "production opens on the Plan & log tab");
 const logEntry = async (qty, extra = {}) => {
   await p.click("tr[data-line] >> nth=0 >> button.plus");
   ok(await p.inputValue("#entry [name=product_id]") === "1", "＋ Log picks the row's product in the entry bar");
@@ -194,7 +195,7 @@ const logEntry = async (qty, extra = {}) => {
   if (extra.remarks) await p.fill("#entry [name=remarks]", extra.remarks);
   await p.fill("#entry [name=qty]", String(qty));
   await Promise.all([p.waitForResponse((r) => r.url().includes("/api/production/daily")), p.click("#entry button.primary")]);
-  await p.waitForSelector(`#elist >> text=${extra.remarks || qty}`);
+  await p.waitForSelector(`#elist >> text=${extra.remarks || qty}`, { state: "attached" });
 };
 await logEntry(60);
 await logEntry(40, { shift: "A", operator: "Ramesh", remarks: "first lot" });
@@ -210,7 +211,7 @@ await p.screenshot({ path: join(SHOTS, "production.png"), fullPage: true });
 // entry for a product not in the plan still works (stand-alone)
 await p.selectOption("#entry [name=product_id]", "3"); await p.fill("#entry [name=qty]", "5"); await p.fill("#entry [name=remarks]", "spare");
 await Promise.all([p.waitForResponse((r) => r.url().includes("/api/production/daily")), p.click("#entry button.primary")]);
-await p.waitForSelector("#elist >> text=spare");
+await p.waitForSelector("#elist >> text=spare", { state: "attached" });
 ok((await p.textContent("tr[data-line] >> nth=1")).includes("10%"), "entry counts toward its own plan row (5 of 50)");
 // trace: filter the entries by product and shift
 await p.click("tr[data-line] >> nth=0 >> a.donecount");

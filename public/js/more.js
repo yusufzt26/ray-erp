@@ -34,13 +34,12 @@ export function morePages(ctx) {
   const route = () => window.dispatchEvent(new HashChangeEvent("hashchange"));
 
   // ============================================================== STOCK
+  // Production is logged on the Production page (with its plan, shift and rejected qty), so it is not offered here.
   const KINDS = [
     ["Opening", "Opening stock", "Stock you already have when you start using the ERP"],
-    ["Production", "Production done", "Finished / semi-finished goods made. You can also enter raw material used"],
     ["Issue", "Issue to shop floor", "Material taken out of the store for use"],
     ["Adjustment", "Correction (+ / −)", "Physical count differs: type +5 to add or -5 to reduce"],
     ["Return", "Sales return", "Goods a customer sent back. Put the invoice number in Reference"],
-    ["Scrap", "Rejected / scrap", "Damaged or rejected stock written off"],
   ];
 
   const KIND_NAME = { Return: "Sales return", Scrap: "Rejected / scrap" };
@@ -553,33 +552,102 @@ export function morePages(ctx) {
   // ============================================================== MATERIAL PER PIECE (on the product form)
   async function bomCard(product, editable) {
     const { lines, components } = await api("GET", `/api/bom/${product.id}`);
-    const opts = (sel) => '<option value="">— pick item —</option>' + components
-      .map((p) => `<option value="${p.id}" ${String(sel) === String(p.id) ? "selected" : ""}>${h(p.code)} · ${h(p.name)} (${h(p.uom || "")})</option>`).join("");
-    const row = (l = {}) => `<tr><td><select name="component_id" class="prod wide">${opts(l.component_id)}</select></td>
+    const CAT_ORDER = ["SA", "CP", "RM", "BO", "CN", "PK", "FG"];
+    const catName = (k) => PRODUCT_CATEGORIES[k] || k;
+    const opts = (sel) => '<option value="">— pick item —</option>' + [...new Set([...CAT_ORDER, ...components.map((p) => p.category)])]
+      .map((k) => { const list = components.filter((p) => p.category === k); return list.length ? `<optgroup label="${h(k)} - ${h(catName(k))}">${list
+        .map((p) => `<option value="${p.id}" ${String(sel) === String(p.id) ? "selected" : ""}>${h(p.code)} · ${h(p.name)} (${h(p.uom || "")})</option>`).join("")}</optgroup>` : ""; }).join("");
+    const byId = Object.fromEntries(components.map((p) => [p.id, p]));
+    const own = (id) => {
+      const p = byId[id];
+      if (!p || !(["SA", "CP"].includes(p.category) || p.has_bom)) return "";
+      return p.has_bom ? `<a class="small" href="#/production/master/${p.id}">🧩 its material list</a>`
+        : `<a class="small warnlink" href="#/production/master/${p.id}">⚠ no material list yet: make it</a>`;
+    };
+    const row = (l = {}) => `<tr><td><select name="component_id" class="prod wide">${opts(l.component_id)}</select><div class="ownbom">${own(l.component_id)}</div></td>
       <td><input name="qty_per" inputmode="decimal" class="qty" value="${l.qty_per ?? ""}"></td><td class="muted uom">${h(l.uom || "")}</td>
       <td>${editable ? '<button type="button" class="rm" title="Remove">✕</button>' : ""}</td></tr>`;
+    const canNew = editable && can("products", "edit");
     $("main").insertAdjacentHTML("beforeend", `
       <form id="bom" class="card"><h2>Material used per piece</h2>
-        <p class="muted small">What goes into <b>one ${h(product.uom || "piece")}</b> of this item, e.g. 0.45 MTR of PA12 tube and 2 NOS connectors.
-          When Production enters pieces made, the material used is worked out from this.</p>
+        <p class="muted small">What goes into <b>one ${h(product.uom || "piece")}</b> of this item: raw material, bought-out parts, and any <b>sub-assemblies</b> or <b>child parts</b> made in-house
+          (each of those has its own material list, so the BOM can go several levels deep). When Production logs pieces made, the material used is worked out from this.</p>
         <div id="bomerr"></div>
         <fieldset ${editable ? "" : "disabled"}><table class="lines short"><thead><tr><th>Material / part</th><th>Qty per piece</th><th></th><th></th></tr></thead>
           <tbody id="bomlines">${lines.map(row).join("")}${editable || !lines.length ? row() : ""}</tbody></table></fieldset>
-        ${editable ? '<button type="button" class="btn small" id="bomadd">＋ Add line</button><div class="buttons"><button class="btn primary">💾 Save material list</button></div>' : ""}
-      </form>`);
+        ${editable ? `<div class="bomacts"><button type="button" class="btn small" id="bomadd">＋ Add line</button>
+          ${canNew ? '<button type="button" class="btn small" id="bomnew">＋ New sub-assembly / child part / material</button>' : ""}</div>
+          <div id="newpart" class="newpart" hidden>
+            <b>New item for this list</b>
+            <div class="efields">
+              <label class="grow">Name <input id="np_name" placeholder="e.g. Tube cut &amp; formed 450 mm"></label>
+              <label>Type <select id="np_cat">${["SA", "CP", "RM", "BO", "CN", "PK"].map((k) => `<option value="${k}">${k} - ${h(catName(k))}</option>`).join("")}</select></label>
+              <label>UOM <input id="np_uom" value="NOS" class="qty"></label>
+              <label>Qty per piece <input id="np_qty" inputmode="decimal" class="qty"></label>
+              <button type="button" class="btn primary" id="np_save">Add to list</button><button type="button" class="btn" id="np_cancel">Cancel</button>
+            </div>
+            <p class="muted small">Sub-assemblies and child parts get their own material list next: open them with 🧩 after saving.</p>
+          </div>
+          <div class="buttons"><button class="btn primary" id="bomsave">💾 Save material list</button></div>` : ""}
+      </form>
+      <section id="bomtree" class="card"></section>`);
+    const drawTree = async () => {
+      const t = await api("GET", `/api/bom/${product.id}/tree`);
+      const node = (n, lvl) => `<li class="lvl${lvl}"><span class="tq">${qtyFmt(n.qty_per)} ${h(n.uom || "")}</span>
+          <a href="${n.children.length || ["SA", "CP", "FG"].includes(n.category) ? `#/production/master/${n.id}` : `#/stock/${n.id}`}"><b>${h(n.code)}</b></a> · ${h(n.name)} <span class="tcat">${h(n.category)}</span>
+          ${lvl > 1 ? `<span class="muted small">= ${qtyFmt(n.total)} ${h(n.uom || "")} per ${h(product.uom || "piece")}</span>` : ""}
+          ${n.loop ? '<b class="neg small">uses itself (loop), check this list</b>' : ""}
+          ${!n.children.length && ["SA", "CP"].includes(n.category) ? '<span class="warnlink small">⚠ no material list yet</span>' : ""}
+          ${n.children.length ? `<ul>${n.children.map((c) => node(c, lvl + 1)).join("")}</ul>` : ""}</li>`;
+      $("#bomtree").hidden = !t.tree.length;
+      $("#bomtree").innerHTML = !t.tree.length ? "" : `<h2>Full BOM (all levels)</h2>
+        <p class="muted small">Every level opened up. Sub-assemblies and child parts show what they are made of, with the quantity needed for one ${h(product.uom || "piece")}.</p>
+        ${t.missing.length ? `<p class="small warnline">⚠ ${t.missing.map((m) => `<a href="#/production/master/${m.id}">${h(m.code)}</a>`).join(", ")} ${t.missing.length === 1 ? "has" : "have"} no material list yet, so the raw material inside ${t.missing.length === 1 ? "it is" : "them is"} not counted.</p>` : ""}
+        <ul class="bomtree">${t.tree.map((n) => node(n, 1)).join("")}</ul>
+        <h3>Raw material and bought-out parts for one ${h(product.uom || "piece")}</h3>
+        <table class="grid mini"><tr><th>Item</th><th>Type</th><th class="num">Qty</th></tr>
+          ${t.totals.map((l) => `<tr><td><b>${h(l.code)}</b> · ${h(l.name)}</td><td>${h(l.category)}</td><td class="num">${qtyFmt(l.qty)} <span class="muted small">${h(l.uom || "")}</span></td></tr>`).join("")}</table>`;
+    };
+    await drawTree();
     if (!editable) return;
     const uomOf = Object.fromEntries(components.map((p) => [p.id, p.uom || ""]));
     $("#bomadd").onclick = () => $("#bomlines").insertAdjacentHTML("beforeend", row());
     $("#bom").addEventListener("click", (e) => { if (e.target.classList.contains("rm")) e.target.closest("tr").remove(); });
-    $("#bom").addEventListener("change", (e) => { if (e.target.name === "component_id") $(".uom", e.target.closest("tr")).textContent = uomOf[e.target.value] || ""; });
+    $("#bom").addEventListener("change", (e) => {
+      if (e.target.name !== "component_id") return;
+      const tr = e.target.closest("tr");
+      $(".uom", tr).textContent = uomOf[e.target.value] || ""; $(".ownbom", tr).innerHTML = own(e.target.value);
+    });
+    if ($("#bomnew")) {
+      $("#bomnew").onclick = () => { $("#newpart").hidden = false; $("#np_name").focus(); };
+      $("#np_cancel").onclick = () => { $("#newpart").hidden = true; };
+      $("#np_save").onclick = async (e) => {
+        const name = $("#np_name").value.trim(), cat = $("#np_cat").value, uom = $("#np_uom").value.trim().toUpperCase() || "NOS";
+        if (!name) { $("#bomerr").innerHTML = errorBox(["Type the name of the new item."]); return; }
+        busy(e.target, true, "Adding…");
+        try {
+          const made = await api("POST", "/api/m/products", { name, category: cat, uom, active: 1, sellable: 0, purchasable: 1 }); // made in-house or bought; purchasable keeps it on POs if a part is ever bought out
+          const np = { id: made.id, code: made.code, name, uom, category: cat, has_bom: false };
+          components.push(np); byId[made.id] = np; uomOf[made.id] = uom;
+          const empty = $$("#bomlines tr").find((tr) => !$("[name=component_id]", tr).value);
+          const html = row({ component_id: made.id, qty_per: $("#np_qty").value, uom });
+          if (empty) empty.outerHTML = html; else $("#bomlines").insertAdjacentHTML("beforeend", html);
+          $$("#bomlines select[name=component_id]").forEach((sel) => { const v = sel.value; sel.innerHTML = opts(v); });
+          $("#newpart").hidden = true; $("#np_name").value = ""; $("#np_qty").value = "";
+          $("#bomerr").innerHTML = `<div class="flash ok">${h(made.code)} - ${h(name)} added to the list. Press Save material list${["SA", "CP"].includes(cat) ? ", then open it with 🧩 to give it its own material list" : ""}.</div>`;
+        } catch (err) { $("#bomerr").innerHTML = errorBox([err.message]); }
+        busy(e.target, false);
+      };
+    }
     $("#bom").onsubmit = async (e) => {
       e.preventDefault();
-      const btn = $("#bom button.primary");
+      const btn = $("#bomsave");
       busy(btn, true, "Saving…");
       try {
         const body = { lines: $$("#bomlines tr").map((tr) => ({ component_id: $("[name=component_id]", tr).value, qty_per: $("[name=qty_per]", tr).value })) };
         await api("PUT", `/api/bom/${product.id}`, body);
         $("#bomerr").innerHTML = '<div class="flash ok">Material list saved.</div>';
+        await drawTree();
       } catch (err) { $("#bomerr").innerHTML = errorBox([err.message]); }
       busy(btn, false);
     };

@@ -54,11 +54,14 @@ export function planPages(ctx) {
     const period = p.get("period") === "month" ? "month" : "week";
     const editable = can("production", "edit");
     const d = await api("GET", "/api/production?" + new URLSearchParams({ period, date: p.get("date") || today() }));
-    const [{ rows: entries }, opts, { rows: demand }] = await Promise.all([
+    const canScrap = can("stock", "edit");
+    const [{ rows: entries }, opts, { rows: demand }, { rows: moves }] = await Promise.all([
       api("GET", "/api/production/log?" + new URLSearchParams({ from: d.start, to: d.end })),
       editable ? api("GET", "/api/production/options") : Promise.resolve({ products: [] }),
       api("GET", "/api/production/demand"),
+      can("stock") ? api("GET", "/api/stock/moves") : Promise.resolve({ rows: [] }),
     ]);
+    const scraps = moves.filter((m) => m.kind === "Scrap" && m.move_date >= d.start && m.move_date <= d.end);
     const { plan, lines } = d;
     const word = period === "month" ? "month" : "week";
     const isNow = d.start <= d.today && d.today <= d.end;
@@ -70,13 +73,13 @@ export function planPages(ctx) {
     const prev = addDays(d.start, -1), next = addDays(d.end, 1);
     const last = (() => { try { return JSON.parse(localStorage.getItem("prod_entry") || "{}"); } catch { return {}; } })();
 
-    // entry bar: plan products first (with what is still to make), then everything else
-    const inPlan = new Map(lines.map((l) => [String(l.product_id), l]));
-    const prodOpts = '<option value="">— pick product —</option>'
-      + (released && lines.length ? `<optgroup label="In this ${word}'s plan">${lines.map((l) => `<option value="${l.product_id}">★ ${h(l.code)} · ${h(l.name)} (to make ${qtyFmt(Math.max(0, l.planned_qty - l.done))})</option>`).join("")}</optgroup>` : "")
-      + `<optgroup label="All products">${opts.products.filter((x) => !(released && inPlan.has(String(x.id)))).map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</optgroup>`;
-    const entryBar = editable ? `<form id="entry" class="card entrybar">
-        <div class="ehead"><b>📝 Log production</b><span class="muted small">Part quantities are fine: every entry adds up${released ? ` and counts toward this ${word}'s plan` : ""}. Stock goes up, material per piece comes out. Rejected pieces use material but do not go into stock.</span></div>
+    // entry bar, inside the plan: only the products of this released plan (one option per product, with what is still to make)
+    const planProducts = [...new Map(lines.map((l) => [String(l.product_id), l])).values()];
+    const leftOf = (pid) => lines.filter((l) => String(l.product_id) === String(pid)).reduce((t, l) => t + Math.max(0, l.planned_qty - l.done), 0);
+    const prodOpts = '<option value="">— pick product from the plan —</option>'
+      + planProducts.map((l) => `<option value="${l.product_id}">${h(l.code)} · ${h(l.name)} (to make ${qtyFmt(leftOf(l.product_id))})</option>`).join("");
+    const entryBar = editable && released && lines.length ? `<form id="entry" class="card entrybar">
+        <div class="ehead"><b>📝 Log production for this plan</b><span class="muted small">Part quantities are fine: every entry adds up and counts toward the plan. Stock goes up, material per piece comes out (shown under Material used). Rejected pieces use material but do not go into stock.</span></div>
         <div class="efields">
           <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
           <label>Shift <select name="shift">${SHIFTS.map((s) => `<option value="${s}" ${(last.shift || "") === s ? "selected" : ""}>${s || "—"}</option>`).join("")}</select></label>
@@ -87,6 +90,21 @@ export function planPages(ctx) {
           <label class="grow">Remarks <input name="remarks" placeholder="optional"></label>
           <button class="btn primary">💾 Save</button>
         </div></form>` : "";
+
+    // Rejected / scrap: stock written off (damaged, rejected at inspection, setting scrap). Any item, any time.
+    const scrapBlock = () => (!canScrap && !scraps.length) ? "" : `<details class="card scrapbox" open>
+      <summary><b>♻ Rejected / scrap stock</b> <span class="muted small">${scraps.length ? `${scraps.length} ${scraps.length === 1 ? "entry" : "entries"} this ${word}` : `none this ${word}`} · stock written off: damaged, rejected at inspection, setting scrap</span></summary>
+      ${canScrap ? `<form id="scrapf" class="efields">
+        <label>Date <input type="date" name="date" value="${isNow ? d.today : d.start}" required></label>
+        <label class="grow">Item <select name="product_id" required><option value="">— pick item —</option>${opts.products.map((x) => `<option value="${x.id}">${h(x.code)} · ${h(x.name)}</option>`).join("")}</select></label>
+        <label>Qty <input name="qty" inputmode="decimal" class="qty" required></label>
+        <label class="grow">Reason <input name="notes" placeholder="e.g. cracked at leak test"></label>
+        <button class="btn primary">💾 Write off</button>
+      </form>` : ""}
+      ${scraps.length ? `<div class="scroll"><table class="grid mini"><tr><th>Date</th><th>Items</th><th>Reason</th><th>By</th>${canScrap ? "<th></th>" : ""}</tr>
+        ${scraps.map((m) => `<tr><td>${dmy(m.move_date)}</td><td>${h(m.items)}</td><td>${h(m.notes || "")}</td><td class="small">${h(m.by_user || "")}</td>
+          ${canScrap ? `<td><button type="button" class="btn small undoscrap" data-batch="${h(m.batch)}">Undo</button></td>` : ""}</tr>`).join("")}</table></div>` : ""}
+    </details>`;
 
     const rows = lines.map((l, i) => {
       const [st, tone] = rowStatus(l, d.today);
@@ -106,7 +124,7 @@ export function planPages(ctx) {
     }).join("");
 
     const planBlock = !plan ? `<div class="card empty">
-        <p><b>No plan for this ${word}.</b> ${editable ? "You can still log production above." : ""}</p>
+        <p><b>No plan for this ${word}.</b> ${editable ? `Production is logged against a plan: make this ${word}'s plan and release it.` : ""}</p>
         ${editable ? `<button class="btn" id="make">＋ Make this ${word}'s plan</button>` : ""}
       </div>` : `
       <div class="overall card">
@@ -114,14 +132,26 @@ export function planPages(ctx) {
           <span class="pill ${released ? "ok" : "warn"}">${released ? "Released" : "Draft"}</span></div>
         ${bar(overall, overall >= 100 ? "done" : late ? "late" : done ? "prog" : "none")}
         <p class="muted small">${qtyFmt(done)} of ${qtyFmt(planned)} planned finished · ${lines.filter((l) => l.done >= l.planned_qty).length} of ${lines.length} rows complete${late ? ` · <b class="neg">${late} late</b>` : ""}</p>
-        ${!released ? `<p class="small">${editable ? "Draft: check the rows, then press <b>Release plan</b> so entries count toward it." : "Draft: the planner is still working on this plan."}</p>` : ""}
+        ${!released ? `<p class="small">${editable ? "Draft: check the rows, then press <b>Release plan</b> to log production against it." : "Draft: the planner is still working on this plan."}</p>` : ""}
         ${plan.notes ? `<p class="small">📝 ${h(plan.notes)}</p>` : ""}
       </div>
       <div class="scroll"><table class="grid plan">
         <tr><th>#</th><th>Product</th><th>Target</th><th>Sales order</th><th class="num">Planned</th><th class="num">Done</th><th class="num">Balance</th><th class="num">Hours left</th><th>Progress</th><th>Status</th><th></th></tr>
         ${rows || `<tr><td colspan="11" class="muted">No rows yet. ${editable ? `<a href="#/production/${plan.id}/edit">Add products</a>` : ""}</td></tr>`}
       </table></div>
-      ${needsBlock(d.needs, word)}`;
+      ${entryBar}`;
+
+    // sub-tabs, so each part fits on one screen instead of one long page
+    const shortN = d.needs ? d.needs.materials.filter((m) => m.short > 0).length : 0;
+    const toMakeN = demand.filter((r) => r.to_make > 0).length;
+    const TABS = [
+      ["plan", `📋 Plan &amp; log${lines.length ? ` <small>${overall}%</small>` : ""}`],
+      ["demand", `👥 Customer demand${toMakeN ? ` <small class="cnt warn">${toMakeN}</small>` : ""}`],
+      ["material", `🧾 Material needed${shortN ? ` <small class="cnt warn">${shortN} short</small>` : ""}`],
+      ["entries", `📝 Entries <small>${entries.length}</small>`],
+      ["scrap", `♻ Rejected / scrap${scraps.length ? ` <small>${scraps.length}</small>` : ""}`],
+    ];
+    const tab = TABS.some(([k]) => k === p.get("tab")) ? p.get("tab") : "plan";
 
     const entryProducts = [...new Map(entries.map((r) => [String(r.product_id), r])).values()];
     const allPlans = d.others.length ? `<details class="allplans" ${plan ? "" : "open"}><summary>All plans (${d.others.length})</summary><div class="scroll"><table class="grid mini">
@@ -152,10 +182,12 @@ export function planPages(ctx) {
           <input type="date" id="jump" value="${d.start}" title="Go to a date">
         </div>
       </div>
-      ${entryBar}
-      ${demandBlock(demand, word, editable, d.today)}
-      ${planBlock}
-      <section id="entries">
+      <nav class="tabs ptabs2" id="ptabs">${TABS.map(([k, label]) => `<a href="#" data-tab="${k}" class="${k === tab ? "on" : ""}">${label}</a>`).join("")}</nav>
+      <div class="ptab" data-tab="plan" ${tab === "plan" ? "" : "hidden"}>${planBlock}</div>
+      <div class="ptab" data-tab="demand" ${tab === "demand" ? "" : "hidden"}>${demandBlock(demand, word, editable, d.today)}</div>
+      <div class="ptab" data-tab="material" ${tab === "material" ? "" : "hidden"}>${needsBlock(d.needs, word, editable && plan ? plan.id : null) || `<p class="card muted">No plan rows for this ${word}, so no material to work out.</p>`}</div>
+      <div class="ptab" data-tab="scrap" ${tab === "scrap" ? "" : "hidden"}>${scrapBlock() || '<p class="card muted">Your role cannot write off stock.</p>'}</div>
+      <section id="entries" class="ptab" data-tab="entries" ${tab === "entries" ? "" : "hidden"}>
         <div class="head sub"><h2>Entries this ${word} <small class="muted" id="ecount"></small></h2>
           <div class="actions"><button class="btn small" id="exx">⬇ Excel</button></div></div>
         <form class="filters" id="eflt">
@@ -187,7 +219,15 @@ export function planPages(ctx) {
       ["Date", "Shift", "Item Code", "Product", "Qty", "UOM", "Operator", "Plan", "Sales Order", "Customer", "Remarks", "Material used", "Entered by", "Entered at"],
       ...shown().map((r) => [dmy(r.log_date), r.shift || "", r.code, r.name, r.qty, r.uom || "", r.operator || "", r.plan_start ? `${r.period} ${dmy(r.plan_start)}` : "",
         r.order_no || "", r.order_party || "", r.remarks || "", r.consumed || "", r.by_user || "", r.entered_at || ""])]]], "xlsx");
-    const showProduct = (pid) => { $("#eflt").product.value = pid; drawEntries(); $("#entries").scrollIntoView({ behavior: "smooth" }); };
+    // ---- sub-tabs: switch on the page, and remember the tab in the address so a refresh / save comes back to it
+    const showTab = (k) => {
+      $$("#ptabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === k));
+      $$(".ptab").forEach((el) => (el.hidden = el.dataset.tab !== k));
+      const q = new URLSearchParams(location.hash.split("?")[1] || ""); q.set("tab", k);
+      history.replaceState(null, "", "#/production?" + q.toString());
+    };
+    $$("#ptabs a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showTab(a.dataset.tab); }));
+    const showProduct = (pid) => { $("#eflt").product.value = pid; drawEntries(); showTab("entries"); };
     $$("a.donecount").forEach((a) => (a.onclick = (e) => { e.preventDefault(); showProduct(a.closest("tr").dataset.product); }));
 
     // ---- one entry form for everything
@@ -203,12 +243,39 @@ export function planPages(ctx) {
       try { localStorage.setItem("prod_entry", JSON.stringify({ shift: f.shift.value, operator: f.operator.value })); } catch { /* private mode */ }
       busy(btn, true, "Saving…");
       try {
-        await api("POST", "/api/production/daily", { date: f.date.value, shift: f.shift.value, operator: f.operator.value, auto: true,
+        const r = await api("POST", "/api/production/daily", { date: f.date.value, shift: f.shift.value, operator: f.operator.value, auto: true,
           lines: [{ product_id: f.product_id.value, qty: f.qty.value, rejected: f.rejected.value, remarks: f.remarks.value }] });
-        flash("Saved and added to stock.");
+        flash(`Saved and added to stock.${r.used?.length ? ` Material used: ${r.used.join(", ")}.` : " No material per piece is set for it, so nothing was taken out."}`);
       } catch (err) { flash(err.message, "error"); }
       route();
     });
+
+    // ---- sub-assemblies / child parts still to make: one click adds a plan row
+    $$("button.addsub").forEach((b) => (b.onclick = async (e) => {
+      e.stopPropagation();
+      busy(b, true, "Adding…");
+      try { await api("POST", `/api/production/${plan.id}/add`, { rows: [{ product_id: b.dataset.product_id, qty: b.dataset.qty }] }); flash(`Added to the plan. Log it when it is made; its own material comes out of stock then.`); }
+      catch (err) { flash(err.message, "error"); }
+      route();
+    }));
+
+    // ---- rejected / scrap
+    $("#scrapf")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      busy($("button.primary", f), true, "Saving…");
+      try {
+        await api("POST", "/api/stock/move", { kind: "Scrap", date: f.date.value, notes: f.notes.value, lines: [{ product_id: f.product_id.value, qty: f.qty.value }] });
+        flash("Written off. Stock went down.");
+      } catch (err) { flash(err.message, "error"); }
+      route();
+    });
+    $$("button.undoscrap").forEach((b) => (b.onclick = async () => {
+      if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Sure? Click again"; b.classList.add("danger"); return; }
+      b.disabled = true;
+      try { await api("DELETE", `/api/stock/batch/${b.dataset.batch}`); flash("Write-off undone. Stock is back."); } catch (err) { flash(err.message, "error"); }
+      route();
+    }));
 
     // ---- customer demand: tick rows, add them to this week's / month's plan (made if there is none yet)
     const syncDemand = () => { const n = $$("input.dpick:checked").length; const b = $("#dadd"); if (b) { b.disabled = !n; b.textContent = `＋ Add ${n || ""} ticked to this ${word}'s plan`.replace("  ", " "); } };
@@ -390,9 +457,11 @@ export function planPages(ctx) {
     const editable = can("production", "edit");
     layout(`
       <div class="head"><h1>Production master <small>(${rows.length} items)</small></h1>
-        <div class="actions"><a class="btn" href="#/production">← Production</a></div></div>
-      <p class="muted small">For each item you make: the <b>cycle time</b> for one piece, and the <b>material per piece</b> (raw material and bought-out parts).
-        The plan uses them to work out the working hours and the RM / BOP needed.</p>
+        <div class="actions">${can("products", "edit") ? '<a class="btn" href="#/m/products/new">＋ New item</a>' : ""}<a class="btn" href="#/production">← Production</a></div></div>
+      <p class="muted small">For each item you make, finished goods, sub-assemblies and child parts: the <b>cycle time</b> for one piece, and the <b>material per piece</b>.
+        A sub-assembly or child part can go into another item's material list, so the BOM can be several levels deep. Press ✏️ Material to build it.</p>
+      <div class="tabs mtabs">${[["", "All"], ["FG", "Finished goods"], ["SA", "Sub-assemblies"], ["CP", "Child parts"], ["none", "⚠ No material list"]]
+        .map(([k, l]) => `<a href="#" data-cat="${k}" class="${k ? "" : "on"}">${l} <small>(${rows.filter((r) => !k || (k === "none" ? !(r.bom || []).length : r.category === k)).length})</small></a>`).join("")}</div>
       <form class="filters" onsubmit="return false"><input id="mq" placeholder="Search item…"></form>
       <div class="scroll"><table class="grid master">
         <tr><th>Item</th><th>Type</th><th class="num">Cycle time (sec / pc)</th><th class="num">Pcs / hour</th><th>Material per piece</th><th></th></tr>
@@ -404,7 +473,13 @@ export function planPages(ctx) {
           <td><a class="btn small" href="#/production/master/${r.id}">${editable ? "✏️ Material" : "View"}</a></td></tr>`).join("")
           || '<tr><td colspan="6" class="muted">No finished goods, sub-assemblies or child parts yet. Add them in Products.</td></tr>'}
       </table></div>`);
-    $("#mq").oninput = (e) => { const t = e.target.value.toLowerCase(); $$("table.master tr[data-id]").forEach((tr) => (tr.hidden = !tr.children[0].textContent.toLowerCase().includes(t))); };
+    let mcat = "";
+    const mfilter = () => { const t = $("#mq").value.toLowerCase(); $$("table.master tr[data-id]").forEach((tr) => {
+      const r = rows.find((x) => String(x.id) === tr.dataset.id);
+      const catOk = !mcat || (mcat === "none" ? !(r.bom || []).length : r.category === mcat);
+      tr.hidden = !catOk || !tr.children[0].textContent.toLowerCase().includes(t); }); };
+    $("#mq").oninput = mfilter;
+    $$(".mtabs a").forEach((a) => (a.onclick = (e) => { e.preventDefault(); mcat = a.dataset.cat; $$(".mtabs a").forEach((x) => x.classList.toggle("on", x === a)); mfilter(); }));
     $$("input.ct").forEach((inp) => (inp.onchange = async () => {
       const tr = inp.closest("tr"), ok = $(".saved", tr);
       try {
@@ -435,11 +510,21 @@ export function planPages(ctx) {
       try { await api("PUT", `/api/production/master/${r.id}`, { cycle_time: e.target.cycle_time.value }); $("#ctok").innerHTML = ' <span class="pill ok">Saved</span>'; }
       catch (err) { $("#ctok").innerHTML = errorBox([err.message]); }
     };
-    await ctx.bomCard({ id: r.id, uom: r.uom }, editable);
+    await ctx.bomCard({ id: r.id, uom: r.uom, code: r.code }, editable);
+    // what was made of this item lately, and the material each entry used up
+    const { rows: made } = await api("GET", "/api/production/log?" + new URLSearchParams({ product: r.id }));
+    $("main").insertAdjacentHTML("beforeend", `<section class="card"><h2>Made lately, and material used</h2>
+      ${made.length ? `<div class="scroll"><table class="grid mini"><tr><th>Date</th><th>Shift</th><th class="num">Made</th><th>Material used (taken out of stock)</th><th>Plan / order</th></tr>
+        ${made.slice(0, 15).map((g) => `<tr><td>${dmy(g.log_date)}</td><td>${h(g.shift || "")}</td>
+          <td class="num"><b>${qtyFmt(g.qty)}</b> ${h(g.uom || "")}${g.rejected ? `<div class="small rejq">${qtyFmt(g.rejected)} rejected</div>` : ""}</td>
+          <td class="small">${h(g.consumed || "nothing: no material list then").replace(/, /g, "<br>")}</td>
+          <td class="small">${g.plan_start ? `${g.period === "month" ? "Month" : "Week"} ${dmy(g.plan_start)}` : ""}${g.order_no ? `<div>${h(g.order_no)}</div>` : ""}</td></tr>`).join("")}</table></div>`
+        : '<p class="muted small">Nothing logged yet. When it is logged on the Production page, the material it used shows here.</p>'}
+    </section>`);
   }
 
   /** "What this plan needs": working hours and RM / BOP against stock now. */
-  function needsBlock(n, word) {
+  function needsBlock(n, word, planId) {
     if (!n) return "";
     const shifts = n.hoursLeft ? Math.ceil((n.hoursLeft / 8) * 10) / 10 : 0;
     const short = n.materials.filter((m) => m.short > 0);
@@ -457,7 +542,7 @@ export function planPages(ctx) {
         ${n.materials.map((m) => `<tr class="click ${m.short > 0 ? "isshort" : ""} ${m.sub ? "subrow" : ""} lvl${Math.min(3, m.level || 1)}" data-href="#/stock/${m.id}"><td><b>${h(m.code)}</b> · ${h(m.name)}${m.sub ? '<span class="subtag">sub-assembly</span>' : ""}${(m.level || 1) > 1 ? '<span class="muted small"> (inside a sub-assembly)</span>' : ""}</td><td>${h(m.category)}</td>
           <td class="num">${qtyFmt(m.need_plan)}</td><td class="num">${qtyFmt(m.need_left)} <span class="muted small">${h(m.uom || "")}</span></td>
           <td class="num ${m.stock < 0 ? "neg" : ""}">${qtyFmt(m.stock)}</td>
-          <td class="num">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}</td></tr>`).join("")}
+          <td class="num">${m.short > 0 ? `<span class="st late">${qtyFmt(m.short)} ${m.sub ? "to make" : "short"}</span>` : '<span class="st done">OK</span>'}${m.sub && m.short > 0 && planId ? `<div><button type="button" class="btn small addsub" data-product_id="${m.id}" data-qty="${m.short}" title="Add a plan row to make it">＋ Add to plan</button></div>` : ""}</td></tr>`).join("")}
       </table></div>` : ""}
       ${n.materials.some((m) => m.sub) ? '<p class="muted small">Sub-assemblies are taken from stock first. Only the pieces still to make add their own material, shown under them.</p>' : ""}
     </section>`;

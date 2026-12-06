@@ -687,3 +687,33 @@ table.costtree tr.lvl1 td { background: rgba(27, 101, 166, .04); } table.costtre
   .scheck table.grid td[data-label]::before { content: attr(data-label); display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
   .scheck table.grid td .btn { width: 100%; }
 }
+/* Production: rejected / scrap write-off */
+.scrapbox { border-left: 3px solid #c0582b; }
+.scrapbox summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: .2rem .8rem; align-items: baseline; }
+.scrapbox form { display: flex; flex-wrap: wrap; gap: .5rem .7rem; align-items: flex-end; margin: .6rem 0; }
+.scrapbox label { display: flex; flex-direction: column; gap: .15rem; font-size: .8rem; color: var(--muted); margin: 0; }
+.scrapbox label.grow { flex: 1 1 14rem; }
+.scrapbox input.qty { width: 7rem; }
+@media (max-width: 760px) { .scrapbox label, .scrapbox label.grow { flex: 1 1 45%; } .scrapbox .btn.primary { flex: 1 1 100%; } }
+/* BOM: sub-assemblies / child parts, full tree */
+.ownbom { margin-top: .15rem; }
+.warnlink { color: #a35a00; }
+.bomacts { display: flex; flex-wrap: wrap; gap: .5rem; }
+.newpart { margin-top: .6rem; padding: .6rem .7rem; border: 1px dashed var(--line); border-radius: 8px; background: var(--bg); }
+.newpart .efields { display: flex; flex-wrap: wrap; gap: .5rem .7rem; align-items: flex-end; margin-top: .4rem; }
+.newpart label { display: flex; flex-direction: column; gap: .15rem; font-size: .8rem; color: var(--muted); margin: 0; }
+.newpart label.grow { flex: 1 1 14rem; }
+.newpart input.qty { width: 6.5rem; }
+ul.bomtree, ul.bomtree ul { list-style: none; margin: 0; padding-left: 0; }
+ul.bomtree ul { margin-left: 1.1rem; padding-left: .8rem; border-left: 2px solid var(--line); }
+ul.bomtree li { padding: .22rem 0; }
+ul.bomtree .tq { display: inline-block; min-width: 6.5rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+ul.bomtree .tcat { font-size: .72rem; padding: 0 .35rem; border-radius: 4px; background: #e1ebf5; color: var(--brand-2); }
+.mtabs { margin-bottom: .5rem; }
+@media screen { html[data-theme="dark"] ul.bomtree .tcat { background: #22384d; color: #9cc3e8; } html[data-theme="dark"] .warnlink { color: #e0a030; } }
+/* Production sub-tabs */
+.ptabs2 { position: sticky; top: 48px; z-index: 5; background: var(--bg); padding-top: .2rem; }
+.ptabs2 a small { font-weight: 600; color: var(--muted); margin-left: .2rem; }
+.ptabs2 a small.cnt.warn { color: #fff; background: #c0582b; border-radius: 99px; padding: 0 .45rem; }
+.ptab > .card:first-child, .ptab > section:first-child { margin-top: 0; }
+@media (max-width: 760px) { .ptabs2 { top: 44px; flex-wrap: nowrap; overflow-x: auto; } .ptabs2 a { white-space: nowrap; } }

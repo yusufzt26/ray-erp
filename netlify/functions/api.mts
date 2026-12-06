@@ -1354,8 +1354,33 @@ route("GET", "/api/bom/:id", async (c) => {
   const id = Number(c.params.id);
   return json({
     lines: await q(BOM_SQL + " WHERE b.product_id = $1 ORDER BY b.id", [id]),
-    components: await q("SELECT id, code, name, uom FROM products WHERE active = 1 AND id <> $1 ORDER BY code", [id]),
+    components: await q(`SELECT p.id, p.code, p.name, p.uom, p.category, EXISTS (SELECT 1 FROM product_bom b WHERE b.product_id = p.id) AS has_bom
+      FROM products p WHERE p.active = 1 AND p.id <> $1 AND p.category <> 'SV' ORDER BY p.code`, [id]),
   });
+});
+
+/** The whole material list of an item, level by level (sub-assemblies and child parts opened up), and the raw
+ * material / bought-out parts one piece uses in total. */
+route("GET", "/api/bom/:id/tree", async (c) => {
+  requireBom(c, "view");
+  const id = Number(c.params.id);
+  const all = await q(`SELECT b.product_id, b.component_id, b.qty_per, p.code, p.name, p.uom, p.category FROM product_bom b JOIN products p ON p.id = b.component_id ORDER BY b.id`);
+  const leaves = new Map<number, any>();
+  const build = (pid: number, mult: number, path: number[]): any[] =>
+    all.filter((b) => b.product_id === pid).map((b) => {
+      const per = Number(b.qty_per), total = Math.round(per * mult * 100000) / 100000;
+      const loop = path.includes(b.component_id);
+      const children = loop || path.length > 8 ? [] : build(b.component_id, total, [...path, b.component_id]);
+      if (!children.length) {
+        const l = leaves.get(b.component_id) || { id: b.component_id, code: b.code, name: b.name, uom: b.uom, category: b.category, qty: 0 };
+        l.qty = Math.round((l.qty + total) * 100000) / 100000; leaves.set(b.component_id, l);
+      }
+      return { id: b.component_id, code: b.code, name: b.name, uom: b.uom, category: b.category, qty_per: per, total, loop, children };
+    });
+  const tree = build(id, 1, [id]);
+  const needsList = (n: any[]): any[] => n.flatMap((x) => [...(["SA", "CP"].includes(x.category) && !x.children.length ? [{ id: x.id, code: x.code, name: x.name }] : []), ...needsList(x.children)]);
+  return json({ tree, totals: [...leaves.values()].sort((a, b) => String(a.category).localeCompare(b.category) || a.code.localeCompare(b.code)),
+    missing: [...new Map(needsList(tree).map((x) => [x.id, x])).values()] });
 });
 
 route("PUT", "/api/bom/:id", async (c) => {
@@ -1439,6 +1464,8 @@ async function planNeeds(lines: any[]) {
   const stockIds = new Set<number>(allBom.map((b) => Number(b.product_id)).concat(allBom.map((b) => Number(b.component_id))));
   const stockNow = await stockOf(q, [...stockIds]);
   const free = new Map<number, number>([...stockNow].map(([id, s]) => [id, Math.max(0, s.balance)])); // stock not yet given to a need
+  // a sub-assembly / child part that has its own row in this plan is covered by that row (its material is counted there, once)
+  for (const l of lines) free.set(Number(l.product_id), (free.get(Number(l.product_id)) || 0) + Math.max(0, l.planned_qty - l.done));
   const explode = (parts: { component_id: number; qty_per: number }[], plan: number, left: number, level: number, path: number[]) => {
     for (const b of parts) {
       const m = mat.get(b.component_id) || { plan: 0, left: 0, make: 0, level };
@@ -1719,7 +1746,7 @@ async function productionWarnings(entries: { product_id: number; qty: number; re
 }
 
 /** Book one finished-production entry: the log line plus a Production stock entry that uses up the material per piece. */
-async function bookProduction(query: any, e: { line_id: number | null; product_id: number; qty: number; rejected: number; day: string; shift: string; operator: string; remarks: string; user: number }) {
+async function bookProduction(query: any, e: { line_id: number | null; product_id: number; qty: number; rejected: number; day: string; shift: string; operator: string; remarks: string; user: number }): Promise<string> {
   let ref = "Daily production";
   if (e.line_id) {
     const pl = (await query(`SELECT pl.period, to_char(pl.start_date, 'DD/MM/YYYY') AS s FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id WHERE l.id = $1`, [e.line_id]))[0];
@@ -1729,6 +1756,7 @@ async function bookProduction(query: any, e: { line_id: number | null; product_i
   await writeProductionMoves(query, { batch, day: e.day, product_id: e.product_id, qty: e.qty, rejected: e.rejected, line_id: e.line_id, ref, note: productionNote(e), by: e.user });
   await query(`INSERT INTO production_logs (line_id, product_id, log_date, qty, rejected, shift, operator, remarks, batch, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [e.line_id, e.product_id, e.day, e.qty, e.rejected || 0, e.shift || null, e.operator || null, e.remarks || null, batch, e.user]);
+  return batch;
 }
 const rejectedOf = (v: unknown) => {
   const r = num(v) || 0;
@@ -1775,16 +1803,20 @@ route("POST", "/api/production/daily", async (c) => {
     }
   }
   confirmWarnings(c, await productionWarnings(lines as any));
+  const batches: string[] = [];
   await tx(async (query) => {
     for (const l of lines)
-      await bookProduction(query, { line_id: l.line_id, product_id: l.product_id!, qty: l.qty!, rejected: l.rejected, day, shift: str(b.shift), operator: str(b.operator), remarks: l.remarks, user: c.user!.id });
+      batches.push(await bookProduction(query, { line_id: l.line_id, product_id: l.product_id!, qty: l.qty!, rejected: l.rejected, day, shift: str(b.shift), operator: str(b.operator), remarks: l.remarks, user: c.user!.id }));
   });
+  // material taken out, to show right after saving (e.g. the RM a child part used up)
+  const used = (await q(`SELECT p.code, p.uom, -SUM(m.qty) AS qty FROM stock_moves m JOIN products p ON p.id = m.product_id
+    WHERE m.batch = ANY($1) AND m.kind = 'Consumed' GROUP BY p.code, p.uom ORDER BY p.code`, [batches])).map((r: any) => `${r.code} ${fmtQty(Number(r.qty))} ${r.uom || ""}`.trim());
   const names = await q("SELECT id, name FROM products WHERE id = ANY($1)", [lines.map((l: any) => l.product_id)]);
   const nameOf = (id: number) => names.find((n) => n.id === id)?.name || "item";
   const made = lines.slice(0, 3).map((l: any) => `${nameOf(l.product_id)} ${Number(l.qty).toLocaleString("en-IN")}`).join(", ") + (lines.length > 3 ? ` +${lines.length - 3} more` : "");
   await notify({ module: "production", actor: c.user!.id, link: "#/production",
     title: `🏭 Production logged${str(b.shift) ? ` (${str(b.shift)} shift)` : ""}`, body: `${made} · by ${c.user!.full_name}` });
-  return json({ ok: true, saved: lines.length });
+  return json({ ok: true, saved: lines.length, used });
 });
 
 route("DELETE", "/api/production/log/:id", async (c) => {
