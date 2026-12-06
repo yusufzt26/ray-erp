@@ -1354,8 +1354,33 @@ route("GET", "/api/bom/:id", async (c) => {
   const id = Number(c.params.id);
   return json({
     lines: await q(BOM_SQL + " WHERE b.product_id = $1 ORDER BY b.id", [id]),
-    components: await q("SELECT id, code, name, uom FROM products WHERE active = 1 AND id <> $1 ORDER BY code", [id]),
+    components: await q(`SELECT p.id, p.code, p.name, p.uom, p.category, EXISTS (SELECT 1 FROM product_bom b WHERE b.product_id = p.id) AS has_bom
+      FROM products p WHERE p.active = 1 AND p.id <> $1 AND p.category <> 'SV' ORDER BY p.code`, [id]),
   });
+});
+
+/** The whole material list of an item, level by level (sub-assemblies and child parts opened up), and the raw
+ * material / bought-out parts one piece uses in total. */
+route("GET", "/api/bom/:id/tree", async (c) => {
+  requireBom(c, "view");
+  const id = Number(c.params.id);
+  const all = await q(`SELECT b.product_id, b.component_id, b.qty_per, p.code, p.name, p.uom, p.category FROM product_bom b JOIN products p ON p.id = b.component_id ORDER BY b.id`);
+  const leaves = new Map<number, any>();
+  const build = (pid: number, mult: number, path: number[]): any[] =>
+    all.filter((b) => b.product_id === pid).map((b) => {
+      const per = Number(b.qty_per), total = Math.round(per * mult * 100000) / 100000;
+      const loop = path.includes(b.component_id);
+      const children = loop || path.length > 8 ? [] : build(b.component_id, total, [...path, b.component_id]);
+      if (!children.length) {
+        const l = leaves.get(b.component_id) || { id: b.component_id, code: b.code, name: b.name, uom: b.uom, category: b.category, qty: 0 };
+        l.qty = Math.round((l.qty + total) * 100000) / 100000; leaves.set(b.component_id, l);
+      }
+      return { id: b.component_id, code: b.code, name: b.name, uom: b.uom, category: b.category, qty_per: per, total, loop, children };
+    });
+  const tree = build(id, 1, [id]);
+  const needsList = (n: any[]): any[] => n.flatMap((x) => [...(["SA", "CP"].includes(x.category) && !x.children.length ? [{ id: x.id, code: x.code, name: x.name }] : []), ...needsList(x.children)]);
+  return json({ tree, totals: [...leaves.values()].sort((a, b) => String(a.category).localeCompare(b.category) || a.code.localeCompare(b.code)),
+    missing: [...new Map(needsList(tree).map((x) => [x.id, x])).values()] });
 });
 
 route("PUT", "/api/bom/:id", async (c) => {
@@ -1439,6 +1464,8 @@ async function planNeeds(lines: any[]) {
   const stockIds = new Set<number>(allBom.map((b) => Number(b.product_id)).concat(allBom.map((b) => Number(b.component_id))));
   const stockNow = await stockOf(q, [...stockIds]);
   const free = new Map<number, number>([...stockNow].map(([id, s]) => [id, Math.max(0, s.balance)])); // stock not yet given to a need
+  // a sub-assembly / child part that has its own row in this plan is covered by that row (its material is counted there, once)
+  for (const l of lines) free.set(Number(l.product_id), (free.get(Number(l.product_id)) || 0) + Math.max(0, l.planned_qty - l.done));
   const explode = (parts: { component_id: number; qty_per: number }[], plan: number, left: number, level: number, path: number[]) => {
     for (const b of parts) {
       const m = mat.get(b.component_id) || { plan: 0, left: 0, make: 0, level };
@@ -1606,14 +1633,26 @@ route("GET", "/api/production/log", async (c) => {
       p.id AS product_id, p.code, p.name, p.uom, pl.period, to_char(pl.start_date, 'YYYY-MM-DD') AS plan_start, to_char(pl.end_date, 'YYYY-MM-DD') AS plan_end,
       l.order_id, d.doc_no AS order_no, d.party_name AS order_party, u.full_name AS by_user,
       to_char(g.created_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH24:MI') AS entered_at,
-      (SELECT string_agg(cp.code || ' ' || m.qty, ', ' ORDER BY m.id) FROM stock_moves m JOIN products cp ON cp.id = m.product_id WHERE m.batch = g.batch AND m.kind = 'Consumed') AS consumed
+      (SELECT json_agg(json_build_object('code', cp.code, 'name', cp.name, 'uom', cp.uom, 'qty', -m.qty) ORDER BY m.id) FROM stock_moves m JOIN products cp ON cp.id = m.product_id WHERE m.batch = g.batch AND m.kind = 'Consumed') AS used_items
     FROM production_logs g JOIN products p ON p.id = g.product_id
     LEFT JOIN production_plan_lines l ON l.id = g.line_id LEFT JOIN production_plans pl ON pl.id = l.plan_id
     LEFT JOIN documents d ON d.id = l.order_id LEFT JOIN users u ON u.id = g.created_by
     WHERE ${where} ORDER BY g.log_date DESC, g.id DESC LIMIT 2000`, params);
   const products = await q("SELECT DISTINCT p.id, p.code, p.name FROM production_logs g JOIN products p ON p.id = g.product_id ORDER BY p.code");
-  return json({ rows: rows.map((r) => ({ ...r, qty: Number(r.qty), rejected: Number(r.rejected) })), products });
+  return json({ rows: rows.map((r) => {
+    const qty = Number(r.qty), rejected = Number(r.rejected);
+    const used_items = usedSplit(r.used_items, qty, rejected);
+    return { ...r, qty, rejected, used_items, consumed: used_items.map(usedText).join(", ") };
+  }), products });
 });
+
+/** Material an entry took out, with the share that went into its rejected pieces (made + rejected both use material). */
+function usedSplit(items: any, qty: number, rejected: number) {
+  const share = qty + rejected > 0 ? rejected / (qty + rejected) : 0;
+  return (Array.isArray(items) ? items : []).map((i: any) => ({ code: i.code, name: i.name, uom: i.uom || "", qty: Number(i.qty), for_rejected: Math.round(Number(i.qty) * share * 1000) / 1000 }));
+}
+const usedText = (i: { code: string; qty: number; uom: string; for_rejected: number }) =>
+  `${i.code} ${fmtQty(i.qty)} ${i.uom}`.trim() + (i.for_rejected ? ` (${fmtQty(i.for_rejected)} for rejected)` : "");
 
 route("GET", "/api/production/:id", async (c) => {
   require(c, "production");
@@ -1699,7 +1738,7 @@ async function materialFor(query: any, productId: number, lineId: number | null)
 
 /** The stock side of a production entry: good pieces into stock; material for good + rejected pieces out of stock. */
 async function writeProductionMoves(query: any, e: { batch: string; day: string; product_id: number; qty: number; rejected: number; line_id: number | null; ref: string; note: string; by: number }) {
-  await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Production',$4,$5,$6,$7)",
+  if (e.qty) await query("INSERT INTO stock_moves (move_date, product_id, qty, kind, batch, ref, notes, created_by) VALUES ($1,$2,$3,'Production',$4,$5,$6,$7)",
     [e.day, e.product_id, e.qty, e.batch, e.ref, e.note, e.by]);
   const used = e.qty + (e.rejected || 0);
   for (const b of await materialFor(query, e.product_id, e.line_id))
@@ -1719,7 +1758,7 @@ async function productionWarnings(entries: { product_id: number; qty: number; re
 }
 
 /** Book one finished-production entry: the log line plus a Production stock entry that uses up the material per piece. */
-async function bookProduction(query: any, e: { line_id: number | null; product_id: number; qty: number; rejected: number; day: string; shift: string; operator: string; remarks: string; user: number }) {
+async function bookProduction(query: any, e: { line_id: number | null; product_id: number; qty: number; rejected: number; day: string; shift: string; operator: string; remarks: string; user: number }): Promise<string> {
   let ref = "Daily production";
   if (e.line_id) {
     const pl = (await query(`SELECT pl.period, to_char(pl.start_date, 'DD/MM/YYYY') AS s FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id WHERE l.id = $1`, [e.line_id]))[0];
@@ -1729,6 +1768,7 @@ async function bookProduction(query: any, e: { line_id: number | null; product_i
   await writeProductionMoves(query, { batch, day: e.day, product_id: e.product_id, qty: e.qty, rejected: e.rejected, line_id: e.line_id, ref, note: productionNote(e), by: e.user });
   await query(`INSERT INTO production_logs (line_id, product_id, log_date, qty, rejected, shift, operator, remarks, batch, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [e.line_id, e.product_id, e.day, e.qty, e.rejected || 0, e.shift || null, e.operator || null, e.remarks || null, batch, e.user]);
+  return batch;
 }
 const rejectedOf = (v: unknown) => {
   const r = num(v) || 0;
@@ -1742,9 +1782,9 @@ route("POST", "/api/production/line/:id/done", async (c) => {
   const line = await one(`SELECT l.id, l.product_id, pl.status FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id WHERE l.id = $1`, [Number(c.params.id)]);
   if (!line) fail(404, "Plan row not found");
   if (line.status !== "Released") fail(400, "Release the plan first, then log what is finished.");
-  const qty = num(c.body.qty);
-  if (!qty || qty <= 0) fail(400, "Enter the quantity finished.");
+  const qty = num(c.body.qty) || 0;
   const rejected = rejectedOf(c.body.rejected);
+  if (qty < 0 || (!qty && !rejected)) fail(400, "Enter the quantity finished (or rejected).");
   confirmWarnings(c, await productionWarnings([{ product_id: line.product_id, qty, rejected, line_id: line.id }]));
   await tx((query) => bookProduction(query, { line_id: line.id, product_id: line.product_id, qty, rejected, day: isoDate(c.body.date) || todayIso(),
     shift: str(c.body.shift), operator: str(c.body.operator), remarks: str(c.body.remarks), user: c.user!.id }));
@@ -1758,9 +1798,10 @@ route("POST", "/api/production/daily", async (c) => {
   const day = isoDate(b.date) || fail(400, "Date is required.");
   const lines = (Array.isArray(b.lines) ? b.lines : []).slice(0, 100)
     .map((l: any) => ({ product_id: num(l.product_id), qty: num(l.qty), rejected: num(l.rejected) || 0, line_id: num(l.line_id), remarks: str(l.remarks) }))
-    .filter((l: any) => l.product_id && l.qty);
-  if (!lines.length) fail(400, "Add at least one product with the quantity made.");
-  if (lines.some((l: any) => l.qty! <= 0)) fail(400, "Quantities must be above zero.");
+    .filter((l: any) => l.product_id && (l.qty || l.rejected));
+  if (!lines.length) fail(400, "Add at least one product with the quantity made or rejected.");
+  if (lines.some((l: any) => (l.qty || 0) < 0)) fail(400, "Quantities cannot be below zero.");
+  for (const l of lines) l.qty = l.qty || 0;
   if (lines.some((l: any) => l.rejected < 0)) fail(400, "Rejected quantity cannot be below 0.");
   for (const l of lines) {
     if (!l.line_id && b.auto) // count toward the released plan row for this product and day (week first, rows still open first)
@@ -1775,16 +1816,29 @@ route("POST", "/api/production/daily", async (c) => {
     }
   }
   confirmWarnings(c, await productionWarnings(lines as any));
+  const batches: string[] = [];
   await tx(async (query) => {
     for (const l of lines)
-      await bookProduction(query, { line_id: l.line_id, product_id: l.product_id!, qty: l.qty!, rejected: l.rejected, day, shift: str(b.shift), operator: str(b.operator), remarks: l.remarks, user: c.user!.id });
+      batches.push(await bookProduction(query, { line_id: l.line_id, product_id: l.product_id!, qty: l.qty!, rejected: l.rejected, day, shift: str(b.shift), operator: str(b.operator), remarks: l.remarks, user: c.user!.id }));
   });
+  // material taken out, to show right after saving (e.g. the RM a child part used up)
+  const usedRows = await q(`SELECT m.batch, p.code, p.name, p.uom, -m.qty AS qty FROM stock_moves m JOIN products p ON p.id = m.product_id
+    WHERE m.batch = ANY($1) AND m.kind = 'Consumed' ORDER BY p.code`, [batches]);
+  const sum = new Map<string, { code: string; name: string; uom: string; qty: number; for_rejected: number }>();
+  batches.forEach((bt, i) => {
+    for (const u of usedSplit(usedRows.filter((r: any) => r.batch === bt), lines[i].qty!, lines[i].rejected)) {
+      const t = sum.get(u.code) || { ...u, qty: 0, for_rejected: 0 };
+      t.qty += u.qty; t.for_rejected += u.for_rejected; sum.set(u.code, t);
+    }
+  });
+  const used = [...sum.values()].map(usedText);
+  const rejectedTotal = lines.reduce((t: number, l: any) => t + (l.rejected || 0), 0);
   const names = await q("SELECT id, name FROM products WHERE id = ANY($1)", [lines.map((l: any) => l.product_id)]);
   const nameOf = (id: number) => names.find((n) => n.id === id)?.name || "item";
   const made = lines.slice(0, 3).map((l: any) => `${nameOf(l.product_id)} ${Number(l.qty).toLocaleString("en-IN")}`).join(", ") + (lines.length > 3 ? ` +${lines.length - 3} more` : "");
   await notify({ module: "production", actor: c.user!.id, link: "#/production",
     title: `🏭 Production logged${str(b.shift) ? ` (${str(b.shift)} shift)` : ""}`, body: `${made} · by ${c.user!.full_name}` });
-  return json({ ok: true, saved: lines.length });
+  return json({ ok: true, saved: lines.length, used, made: lines.reduce((t: number, l: any) => t + l.qty, 0), rejected: rejectedTotal });
 });
 
 route("DELETE", "/api/production/log/:id", async (c) => {
@@ -1802,14 +1856,14 @@ route("PUT", "/api/production/log/:id", async (c) => {
   if (c.user?.role !== "Admin") fail(403, "Only Admin can edit a production entry. Others can undo it and enter it again.");
   const log = await one("SELECT id, line_id, product_id, batch FROM production_logs WHERE id = $1", [Number(c.params.id)]);
   if (!log) fail(404, "Entry not found");
-  const qty = num(c.body.qty);
-  if (!qty || qty <= 0) fail(400, "Enter the quantity made.");
+  const qty = num(c.body.qty) || 0;
   const rejected = rejectedOf(c.body.rejected);
+  if (qty < 0 || (!qty && !rejected)) fail(400, "Enter the quantity made (or rejected).");
   const day = isoDate(c.body.date) || fail(400, "Date is required.");
   // Same entry (keeps who made it and when); its stock entry is rebuilt for the new date and quantity.
   const e = { shift: str(c.body.shift), operator: str(c.body.operator), remarks: str(c.body.remarks), rejected };
   await tx(async (query) => {
-    const old = (await query("SELECT ref, created_by FROM stock_moves WHERE batch = $1 AND kind = 'Production' LIMIT 1", [log.batch]))[0] || {};
+    const old = (await query("SELECT ref, created_by FROM stock_moves WHERE batch = $1 ORDER BY (kind = 'Production') DESC LIMIT 1", [log.batch]))[0] || {};
     if (log.batch) await query("DELETE FROM stock_moves WHERE batch = $1", [log.batch]);
     const batch = log.batch || randomUUID().slice(0, 8);
     await writeProductionMoves(query, { batch, day, product_id: log.product_id, qty, rejected, line_id: log.line_id, ref: old.ref || "Daily production",
@@ -1913,7 +1967,7 @@ route("POST", "/api/stock-check/recalc", async (c) => {
   const log = await one("SELECT id, line_id, product_id, batch, to_char(log_date, 'YYYY-MM-DD') AS day, qty, COALESCE(rejected, 0) AS rejected FROM production_logs WHERE id = $1", [num(c.body.log_id)]);
   if (!log || !log.batch) fail(404, "Production entry not found.");
   await tx(async (query) => {
-    const old = (await query("SELECT ref, notes, created_by FROM stock_moves WHERE batch = $1 AND kind = 'Production' LIMIT 1", [log.batch]))[0] || {};
+    const old = (await query("SELECT ref, notes, created_by FROM stock_moves WHERE batch = $1 ORDER BY (kind = 'Production') DESC LIMIT 1", [log.batch]))[0] || {};
     await query("DELETE FROM stock_moves WHERE batch = $1", [log.batch]);
     await writeProductionMoves(query, { batch: log.batch, day: log.day, product_id: log.product_id, qty: Number(log.qty), rejected: Number(log.rejected), line_id: log.line_id,
       ref: old.ref || "Daily production", note: old.notes || "Production entry", by: old.created_by || c.user!.id });

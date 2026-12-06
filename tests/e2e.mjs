@@ -148,13 +148,12 @@ await p.selectOption("#bomlines tr:first-child [name=component_id]", "2"); await
 await p.click("text=Save material list"); await p.waitForSelector("text=Material list saved");
 await p.screenshot({ path: join(SHOTS, "product_bom.png"), fullPage: true });
 ok(true, "material per piece saved");
-await p.goto(U + "/#/stock/entry"); await p.waitForSelector("text=Production done");
-await p.click("text=Production done");
-await p.selectOption("#l1 tr:first-child [name=product_id]", "1"); await p.fill("#l1 tr:first-child [name=qty]", "100");
-ok(await p.inputValue("#l2 tr:first-child [name=qty]") === "45" && await p.inputValue("#l2 tr:first-child [name=product_id]") === "2", "production works out 45 MTR used for 100 pcs");
+await p.goto(U + "/#/stock/entry"); await p.waitForSelector("text=Opening stock");
+ok(!(await p.isVisible("text=Production done")) && !(await p.isVisible("text=Rejected / scrap")), "stock entry offers no Production done or Rejected / scrap (production is logged on the Production page)");
 await p.screenshot({ path: join(SHOTS, "stock_entry.png"), fullPage: true });
-await p.click("button:has-text('Save entry')");
-await p.waitForSelector("text=Stock entry saved");
+// production logged on the Production page uses up material per piece (100 pcs x 0.45 = 45 MTR)
+await p.evaluate(async () => fetch("/api/production/daily", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "ray-erp" },
+  body: JSON.stringify({ date: "2026-01-05", confirm_warnings: true, lines: [{ product_id: 1, qty: 100 }] }) }));
 ok(Number((await stockOf(2)).balance) === Number(rm0.balance) - 45, "production uses up raw material");
 await p.screenshot({ path: join(SHOTS, "stock.png"), fullPage: true });
 await p.goto(U + "/#/stock/1"); await p.waitForSelector("text=in stock now");
@@ -180,12 +179,14 @@ await p.waitForSelector("table.master tr[data-id='1'] >> text=100");
 ok(true, "cycle time 36 sec gives 100 pcs / hour");
 await p.goto(U + "/#/production/master/1"); await p.waitForSelector("text=Material used per piece");
 ok((await p.inputValue("#bomlines tr:first-child [name=qty_per]")) === "0.45", "material per piece shown in the production master");
-await p.goto(U + "/#/production"); await p.waitForSelector("text=What this week's plan needs");
+await p.goto(U + "/#/production?tab=material"); await p.waitForSelector("text=What this week's plan needs");
 const needs = await p.textContent(".needs");
 ok(needs.includes("2 h") && needs.includes("No cycle time for BO-00001"), "working hours for the plan: 200 pcs x 36 sec = 2 h; missing cycle time flagged");
 ok(/PA12[\s\S]*90/.test(needs), "RM needed for the plan: 200 x 0.45 = 90 MTR");
 await p.screenshot({ path: join(SHOTS, "plan_needs.png"), fullPage: true });
 const fgP = Number((await stockOf(1)).balance), rmP = Number((await stockOf(2)).balance);
+await p.goto(U + "/#/production?tab=plan"); await p.waitForSelector("#entry");
+ok(!(await p.isVisible("#ptabs a[data-tab=material].on")) && await p.isVisible("#ptabs a[data-tab=plan].on"), "production opens on the Plan & log tab");
 const logEntry = async (qty, extra = {}) => {
   await p.click("tr[data-line] >> nth=0 >> button.plus");
   ok(await p.inputValue("#entry [name=product_id]") === "1", "＋ Log picks the row's product in the entry bar");
@@ -194,7 +195,7 @@ const logEntry = async (qty, extra = {}) => {
   if (extra.remarks) await p.fill("#entry [name=remarks]", extra.remarks);
   await p.fill("#entry [name=qty]", String(qty));
   await Promise.all([p.waitForResponse((r) => r.url().includes("/api/production/daily")), p.click("#entry button.primary")]);
-  await p.waitForSelector(`#elist >> text=${extra.remarks || qty}`);
+  await p.waitForSelector(`#elist >> text=${extra.remarks || qty}`, { state: "attached" });
 };
 await logEntry(60);
 await logEntry(40, { shift: "A", operator: "Ramesh", remarks: "first lot" });
@@ -210,7 +211,7 @@ await p.screenshot({ path: join(SHOTS, "production.png"), fullPage: true });
 // entry for a product not in the plan still works (stand-alone)
 await p.selectOption("#entry [name=product_id]", "3"); await p.fill("#entry [name=qty]", "5"); await p.fill("#entry [name=remarks]", "spare");
 await Promise.all([p.waitForResponse((r) => r.url().includes("/api/production/daily")), p.click("#entry button.primary")]);
-await p.waitForSelector("#elist >> text=spare");
+await p.waitForSelector("#elist >> text=spare", { state: "attached" });
 ok((await p.textContent("tr[data-line] >> nth=1")).includes("10%"), "entry counts toward its own plan row (5 of 50)");
 // trace: filter the entries by product and shift
 await p.click("tr[data-line] >> nth=0 >> a.donecount");
@@ -298,7 +299,7 @@ await p.screenshot({ path: join(SHOTS, "statement.png"), fullPage: true });
   ok((await p.textContent("main")).includes(target.ref), "payments list shows which invoice was paid");
 }
 await p.goto(U + "/#/accounts?tab=pay"); await p.waitForSelector("text=To pay to vendors");
-ok((await p.textContent("main")).includes("Polytube"), "payable lists vendor");
+ok(await p.waitForSelector("main >> text=Polytube", { timeout: 8000 }).then(() => true, () => false), "payable lists vendor");
 await p.screenshot({ path: join(SHOTS, "accounts.png"), fullPage: true });
 
 // linked documents: quotation -> sales order -> challan -> invoice; PO -> GRN -> vendor invoice
@@ -564,7 +565,7 @@ ok(await p.inputValue("[name=category]") === "TF", "new category selected");
 await p.waitForFunction(() => document.querySelector("#next_code")?.textContent === "TF-00001");
 ok(true, "new product shows the code it will get");
 await p.fill("[name=name]", "Crimping Fixture 8mm"); await p.click("button[name=save]");
-await p.waitForSelector("text=TF-00001 created");
+await p.waitForSelector("text=TF-00001 created", { timeout: 10000 }).catch(async (e) => { console.error("TF save:", await p.textContent("#err").catch(() => "-"), await p.evaluate(() => location.hash)); throw e; });
 ok(true, "product in new category numbered TF-00001");
 await p.goto(U + "/#/m/products/new"); await p.waitForSelector("[name=name]");
 ok(await p.locator("[name=category] option[value=TF]").count() === 1, "new category kept in the list");
@@ -675,7 +676,7 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
 // GST worked out automatically: CGST + SGST in our state, IGST for another state, per-line rate, typed amounts kept
 {
   await p.goto(U + "/#/d/purchase_order/new"); await p.waitForSelector("#party_id"); await p.waitForTimeout(500);
-  await p.selectOption("#party_id", { index: 1 });
+  await p.selectOption("#party_id", { index: 2 }) // 0 = blank, 1 = "＋ New vendor…";
   await p.fill("#party_gstin", "27AAACP1234F1Z5"); await p.dispatchEvent("#party_gstin", "input");
   await p.fill("#lines tr:first-child [name=description]", "Tube FLX 9X7/PA12 Black"); await p.keyboard.press("Escape");
   await p.fill("#lines tr:first-child [name=qty]", "10000"); await p.fill("#lines tr:first-child [name=rate]", "36.4");
@@ -705,7 +706,7 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
   await p.screenshot({ path: join(SHOTS, "po_gst_print.png"), fullPage: true });
   // sales invoice: line GST % from the item, CGST + SGST for our state
   await p.goto(U + "/#/invoices/new"); await p.waitForSelector("#customer_id"); await p.waitForTimeout(500);
-  await p.selectOption("#customer_id", { index: 1 });
+  await p.selectOption("#customer_id", { index: 2 }) // 0 = blank, 1 = "＋ New customer…";
   await p.fill("[name=gstin]", "27AABCA1234B1Z5"); await p.dispatchEvent("[name=gstin]", "input");
   await p.fill("#lines tr:first-child [name=description]", "Fuel line"); await p.fill("#lines tr:first-child [name=qty]", "10");
   await p.fill("#lines tr:first-child [name=rate]", "100"); await p.fill("#lines tr:first-child [name=gst_rate]", "28");
@@ -897,6 +898,33 @@ ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light",
   await p.goto(U + "/#/costing?from=2000-01-01"); await p.waitForSelector("tr[data-href^='#/costing/invoice/']");
   await p.click("tr[data-href^='#/costing/invoice/'] td:nth-child(2)"); await p.waitForSelector("text=Material and parts used for this invoice");
   ok(true, "profit report opens an invoice breakdown");
+}
+// quick create: "＋ New item…" opens a pop-up, saves the item and picks it on the line
+await p.click("#logout"); await p.waitForSelector("[name=username]");
+await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin123"); await p.click("button"); await p.waitForSelector("text=Welcome");
+await p.goto(U + "/#/stock/entry"); await p.waitForSelector("text=Opening stock");
+await p.selectOption("#l1 tr:first-child [name=product_id]", "__new");
+await p.waitForSelector(".qbox");
+await p.fill(".qbox [name=name]", "Quick pop-up granules");
+await p.click("#q_save"); await p.waitForSelector(".qbox", { state: "detached" });
+{
+  const picked = await p.$eval("#l1 tr:first-child [name=product_id]", (s) => s.selectedOptions[0].textContent);
+  ok(/RM-\d+ · Quick pop-up granules/.test(picked), "quick create pop-up makes the item and picks it: " + picked);
+  ok(await p.$eval("#l1 tr:nth-child(2) [name=product_id]", (s) => [...s.options].some((o) => o.textContent.includes("Quick pop-up granules"))), "new item added to the other lines too");
+}
+await p.goto(U + "/#/d/purchase_order/new"); await p.waitForSelector("#party_id");
+await p.selectOption("#party_id", "__new"); await p.waitForSelector(".qbox");
+await p.click(".qbox .qx"); await p.waitForSelector(".qbox", { state: "detached" });
+ok(await p.inputValue("#party_id") === "", "closing the pop-up leaves the vendor list as it was");
+// rejected pieces use up material by BOM, and the share on rejects is shown
+{
+  const fg = (await p.evaluate(async () => (await fetch("/api/production/options")).json())).products.find((x) => x.code === "FG-00001");
+  const r = await p.evaluate(async (id) => (await fetch("/api/production/daily", { method: "POST", headers: { "content-type": "application/json", "x-requested-with": "ray-erp" },
+    body: JSON.stringify({ date: "2026-01-06", confirm_warnings: true, lines: [{ product_id: id, qty: 0, rejected: 4 }] }) })).json(), fg.id);
+  ok(r.ok && r.rejected === 4 && r.made === 0, "an all-rejected entry is accepted");
+  ok((r.used || []).some((u) => /\(.+ for rejected\)/.test(u)), "material used shows the share for rejected: " + (r.used || []).join(", "));
+  const log = (await p.evaluate(async () => (await fetch("/api/production/log?from=2026-01-06&to=2026-01-06")).json())).rows.find((x) => x.rejected === 4);
+  ok(log && log.used_items.length && log.used_items.every((i) => i.qty === i.for_rejected), "entry splits material: all of it on rejects when none are good");
 }
 ok(errors.length === 0, "no page errors " + errors.join(" | "));
 await b.close();

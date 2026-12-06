@@ -97,7 +97,7 @@ export function invoicePages(ctx) {
   function lineRow(l, products, gst) {
     return `<tr>
       <td class="ln"></td>
-      <td><select name="product_id" class="prod" title="Needed, so stock goes down for it. Packing / freight: pick a Service (SV) item"><option value="">— pick item (needed) —</option>
+      <td><select name="product_id" class="prod" title="Needed, so stock goes down for it. Packing / freight: pick a Service (SV) item"><option value="">— pick item (needed) —</option>${ctx.newOpt("products")}
         ${products.map((p) => `<option value="${p.id}" ${String(l.product_id) === String(p.id) ? "selected" : ""}>${h(p.code)} · ${h(p.name)}</option>`).join("")}</select></td>
       <td><input name="material_code" value="${h(l.material_code)}"></td>
       <td><input name="description" value="${h(l.description)}"></td>
@@ -145,7 +145,7 @@ export function invoicePages(ctx) {
           ${pos.map((p) => `<option value="${p.id}" ${String(fromPo) === String(p.id) ? "selected" : ""}>${h(p.ref_no)} · ${h(p.party_name)} · PO ${h(p.doc_no)} (${h(p.status)})</option>`).join("")}</select></div>`}
       <div class="card">
         <div class="form-grid">
-          <label>Customer <span class="req">*</span><select name="customer_id" id="customer_id" required><option value="">— pick —</option>${customers.map(custOpt).join("")}</select></label>
+          <label>Customer <span class="req">*</span><select name="customer_id" id="customer_id" required><option value="">— pick —</option>${ctx.newOpt("customers")}${customers.map(custOpt).join("")}</select></label>
           <label>Invoice date <span class="req">*</span><input type="date" name="inv_date" value="${h(inv.inv_date)}" required>
             <small id="next_note">${id ? "" : "Invoice number is given automatically when you save"}</small></label>
           <label>PO Number<input name="po_no" value="${h(inv.po_no)}"></label>
@@ -269,6 +269,17 @@ export function invoicePages(ctx) {
       recalc();
     };
     if ($("#po_pick")) $("#po_pick").onchange = (e) => { location.hash = e.target.value ? `#/invoices/new?po=${e.target.value}` : "#/invoices/new"; };
+    if (ed) {
+      ctx.quickNew($("#f"), "#customer_id", "customers", { label: (r) => `${r.name} (${r.code})`, onCreated: (r) => customers.push(r) });
+      ctx.quickNew($("#f"), "select.prod", "products", {
+        preset: (s) => {
+          const r = s.closest("tr"), v = (n) => $(`[name=${n}]`, r)?.value || "";
+          return { name: v("description"), category: "FG", sellable: true, customer_part_no: v("material_code"), drawing_no: v("part_no"),
+            uom: v("uom") || "NOS", hsn: v("hsn"), sale_rate: v("rate"), gst_rate: v("gst_rate") || 18 };
+        },
+        onCreated: (r) => products.push(r),
+      });
+    }
     if (!lines.length && ed) $("#addline").click();
     packing.forEach(addBox);
     renumber();
