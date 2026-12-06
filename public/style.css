@@ -740,3 +740,11 @@ option.qnew { font-weight: 600; color: var(--brand-2); }
 .scrapbox tr.tot td { background: var(--err); }
 @media screen { html[data-theme="dark"] .scrapbox tr.tot td { background: #3a2322; } }
 span.nowrap { white-space: nowrap; }
+/* short note at the bottom of the screen */
+.toast { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 120; display: flex; gap: .8rem; align-items: center;
+  background: var(--brand); color: #fff; padding: .7rem 1rem; border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,.25); max-width: min(680px, calc(100vw - 1.5rem)); }
+.toast a { color: #9fd0ff; font-weight: 600; }
+.toast small { opacity: .75; }
+.toast button { background: none; border: 0; color: #fff; font-size: 1rem; cursor: pointer; }
+.bomhint { border-left: 3px solid var(--brand-2); }
+@media print { .toast { display: none; } }
