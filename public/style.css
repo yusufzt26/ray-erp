@@ -717,3 +717,20 @@ ul.bomtree .tcat { font-size: .72rem; padding: 0 .35rem; border-radius: 4px; bac
 .ptabs2 a small.cnt.warn { color: #fff; background: #c0582b; border-radius: 99px; padding: 0 .45rem; }
 .ptab > .card:first-child, .ptab > section:first-child { margin-top: 0; }
 @media (max-width: 760px) { .ptabs2 { top: 44px; flex-wrap: nowrap; overflow-x: auto; } .ptabs2 a { white-space: nowrap; } }
+
+/* quick create pop-up (new customer / vendor / item from a pick list) */
+body.noscroll { overflow: hidden; }
+.qmodal { align-items: flex-start; overflow-y: auto; }
+.qbox { max-width: 760px; border-top-color: var(--brand-2); max-height: calc(100vh - 2rem); overflow-y: auto; margin: auto 0; }
+.qhead { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.qhead h2 { margin: 0; }
+.qx { background: none; border: 0; font-size: 1.2rem; cursor: pointer; color: var(--muted); padding: .2rem .4rem; }
+.qbox .form-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.qbox .buttons { position: sticky; bottom: -1rem; background: var(--panel); padding: .6rem 0 .2rem; }
+option.qnew { font-weight: 600; color: var(--brand-2); }
+@media (max-width: 640px) {
+  .qmodal { padding: 0; }
+  .qbox { max-height: 100vh; height: 100vh; border-radius: 0; }
+  .qbox .form-grid { grid-template-columns: 1fr 1fr; }
+}
+@media screen { html[data-theme="dark"] .qbox { border-top-color: #5aa0e0; } html[data-theme="dark"] option.qnew { color: #8cc4ff; } }

@@ -299,7 +299,7 @@ await p.screenshot({ path: join(SHOTS, "statement.png"), fullPage: true });
   ok((await p.textContent("main")).includes(target.ref), "payments list shows which invoice was paid");
 }
 await p.goto(U + "/#/accounts?tab=pay"); await p.waitForSelector("text=To pay to vendors");
-ok((await p.textContent("main")).includes("Polytube"), "payable lists vendor");
+ok(await p.waitForSelector("main >> text=Polytube", { timeout: 8000 }).then(() => true, () => false), "payable lists vendor");
 await p.screenshot({ path: join(SHOTS, "accounts.png"), fullPage: true });
 
 // linked documents: quotation -> sales order -> challan -> invoice; PO -> GRN -> vendor invoice
@@ -676,7 +676,7 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
 // GST worked out automatically: CGST + SGST in our state, IGST for another state, per-line rate, typed amounts kept
 {
   await p.goto(U + "/#/d/purchase_order/new"); await p.waitForSelector("#party_id"); await p.waitForTimeout(500);
-  await p.selectOption("#party_id", { index: 1 });
+  await p.selectOption("#party_id", { index: 2 }) // 0 = blank, 1 = "＋ New vendor…";
   await p.fill("#party_gstin", "27AAACP1234F1Z5"); await p.dispatchEvent("#party_gstin", "input");
   await p.fill("#lines tr:first-child [name=description]", "Tube FLX 9X7/PA12 Black"); await p.keyboard.press("Escape");
   await p.fill("#lines tr:first-child [name=qty]", "10000"); await p.fill("#lines tr:first-child [name=rate]", "36.4");
@@ -706,7 +706,7 @@ await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin
   await p.screenshot({ path: join(SHOTS, "po_gst_print.png"), fullPage: true });
   // sales invoice: line GST % from the item, CGST + SGST for our state
   await p.goto(U + "/#/invoices/new"); await p.waitForSelector("#customer_id"); await p.waitForTimeout(500);
-  await p.selectOption("#customer_id", { index: 1 });
+  await p.selectOption("#customer_id", { index: 2 }) // 0 = blank, 1 = "＋ New customer…";
   await p.fill("[name=gstin]", "27AABCA1234B1Z5"); await p.dispatchEvent("[name=gstin]", "input");
   await p.fill("#lines tr:first-child [name=description]", "Fuel line"); await p.fill("#lines tr:first-child [name=qty]", "10");
   await p.fill("#lines tr:first-child [name=rate]", "100"); await p.fill("#lines tr:first-child [name=gst_rate]", "28");
@@ -899,6 +899,23 @@ ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light",
   await p.click("tr[data-href^='#/costing/invoice/'] td:nth-child(2)"); await p.waitForSelector("text=Material and parts used for this invoice");
   ok(true, "profit report opens an invoice breakdown");
 }
+// quick create: "＋ New item…" opens a pop-up, saves the item and picks it on the line
+await p.click("#logout"); await p.waitForSelector("[name=username]");
+await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin123"); await p.click("button"); await p.waitForSelector("text=Welcome");
+await p.goto(U + "/#/stock/entry"); await p.waitForSelector("text=Opening stock");
+await p.selectOption("#l1 tr:first-child [name=product_id]", "__new");
+await p.waitForSelector(".qbox");
+await p.fill(".qbox [name=name]", "Quick pop-up granules");
+await p.click("#q_save"); await p.waitForSelector(".qbox", { state: "detached" });
+{
+  const picked = await p.$eval("#l1 tr:first-child [name=product_id]", (s) => s.selectedOptions[0].textContent);
+  ok(/RM-\d+ · Quick pop-up granules/.test(picked), "quick create pop-up makes the item and picks it: " + picked);
+  ok(await p.$eval("#l1 tr:nth-child(2) [name=product_id]", (s) => [...s.options].some((o) => o.textContent.includes("Quick pop-up granules"))), "new item added to the other lines too");
+}
+await p.goto(U + "/#/d/purchase_order/new"); await p.waitForSelector("#party_id");
+await p.selectOption("#party_id", "__new"); await p.waitForSelector(".qbox");
+await p.click(".qbox .qx"); await p.waitForSelector(".qbox", { state: "detached" });
+ok(await p.inputValue("#party_id") === "", "closing the pop-up leaves the vendor list as it was");
 ok(errors.length === 0, "no page errors " + errors.join(" | "));
 await b.close();
 console.log(failed ? `${failed} FAILED` : "ALL PASSED");

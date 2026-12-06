@@ -323,6 +323,91 @@ function newCategoryOption(sel) {
   };
 }
 
+// ------------------------------------------------------------------ quick create (pop-up)
+// "＋ New customer / vendor / item…" at the top of a pick list opens a pop-up to make it
+// without leaving the page; once saved it is added to the list(s) and picked.
+const QUICK_WORD = { customers: "customer", vendors: "vendor", products: "item" };
+const QUICK_SKIP = new Set(["notes", "active"]);
+const newOpt = (master) => (can(master, "edit") ? `<option value="__new" class="qnew">＋ New ${QUICK_WORD[master]}…</option>` : "");
+
+function quickCreate(master, preset = {}) {
+  const m = MASTERS[master];
+  return new Promise((resolve) => {
+    const values = { category: "FG", uom: "NOS", gst_rate: 18, ...preset };
+    const box = document.createElement("div");
+    box.className = "warnmodal qmodal";
+    box.innerHTML = `<div class="warnbox qbox" role="dialog" aria-labelledby="qtitle">
+      <div class="qhead"><h2 id="qtitle">＋ New ${h(m.singular.toLowerCase())}</h2><button type="button" class="qx" data-q="close" title="Close">✕</button></div>
+      <p class="muted small">${master === "products" ? "The item code" : "The code"} is made when you save: <b class="code" id="q_next">…</b>. It is then picked here for you.</p>
+      <div id="q_err"></div>
+      <form id="qf" class="form-grid">
+        ${m.fields.filter((f) => !QUICK_SKIP.has(f.key)).map((f) => fieldInput(f, values[f.key])).join("")}
+        <label class="check full warn" id="q_dup" hidden><input type="checkbox" name="confirm_dup"> Save anyway (it is a different one)</label>
+        <div class="full buttons"><button type="button" class="btn" data-q="close">Cancel</button><button class="btn primary" id="q_save">💾 Save and pick</button></div>
+      </form></div>`;
+    document.body.append(box);
+    document.body.classList.add("noscroll");
+    const done = (rec) => { box.remove(); document.body.classList.remove("noscroll"); resolve(rec); };
+    box.addEventListener("click", (e) => { if (e.target.closest("[data-q=close]")) done(null); });
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape") done(null); });
+    const f = $("#qf", box);
+    const showNext = async () => {
+      const cat = master === "products" ? f.category.value : "";
+      if (cat === "__new") return;
+      try { $("#q_next", box).textContent = (await api("GET", `/api/next-code/${master}${cat ? `?category=${encodeURIComponent(cat)}` : ""}`)).code; } catch { $("#q_next", box).textContent = "—"; }
+    };
+    if (master === "products") { newCategoryOption(f.category); f.category.addEventListener("change", showNext); }
+    showNext();
+    if (f.gstin) f.gstin.addEventListener("input", () => {
+      const g = f.gstin.value.trim().toUpperCase();
+      if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]{3}$/.test(g)) return;
+      const name = Object.keys(GST_STATE_CODES).find((k) => GST_STATE_CODES[k] === Number(g.slice(0, 2)));
+      const opt = name && [...f.state.options].find((o) => o.value.toLowerCase() === name);
+      if (opt && !f.state.value) f.state.value = opt.value;
+      if (f.pan && !f.pan.value) f.pan.value = g.slice(2, 12);
+    });
+    f.name.focus(); f.name.select();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(f), body = { active: 1 };
+      for (const x of m.fields) if (!QUICK_SKIP.has(x.key)) body[x.key] = x.type === "check" ? fd.has(x.key) : fd.get(x.key);
+      body.confirm_dup = fd.has("confirm_dup");
+      const btn = $("#q_save", box);
+      busy(btn, true, "Saving…");
+      try {
+        const res = await api("POST", `/api/m/${master}`, body);
+        flash(`${m.singular} ${res.code} created and picked.`);
+        done({ ...body, id: res.id, code: res.code });
+      } catch (err) {
+        busy(btn, false);
+        $("#q_err", box).innerHTML = errorBox(err.data?.errors || [err.message]);
+        if (err.data?.dup) $("#q_dup", box).hidden = false;
+        box.querySelector(".qbox").scrollTop = 0;
+      }
+    };
+  });
+}
+
+/** Wires the "＋ New …" option in selects under root that match sel. preset(select) gives starting values,
+ *  label(rec) the option text, onCreated(rec, select) lets the page add the record to its own list. */
+function quickNew(root, sel, master, { preset = () => ({}), label = (r) => `${r.code} · ${r.name}`, attrs = () => "", onCreated = () => {} } = {}) {
+  if (!root || !can(master, "edit")) return;
+  root.addEventListener("focusin", (e) => { if (e.target.matches?.(sel) && e.target.value !== "__new") e.target.dataset.prev = e.target.value; });
+  root.addEventListener("change", async (e) => {
+    const s = e.target;
+    if (!s.matches?.(sel) || s.value !== "__new") return;
+    e.stopImmediatePropagation();
+    s.value = s.dataset.prev || "";
+    const rec = await quickCreate(master, preset(s));
+    if (!rec) return s.focus();
+    onCreated(rec, s);
+    const html = `<option value="${rec.id}" ${attrs(rec)}>${h(label(rec))}</option>`;
+    $$(sel, root).forEach((x) => x.querySelector('option[value="__new"]')?.insertAdjacentHTML("afterend", html));
+    s.value = s.dataset.prev = String(rec.id);
+    s.dispatchEvent(new Event("change", { bubbles: true }));
+  }, true);
+}
+
 pages.masterForm = async (master, id) => {
   const m = MASTERS[master];
   const isNew = id === "new";
@@ -633,7 +718,7 @@ pages.docUpload = (type) => {
 function partRow(x, products) {
   return `<tr class="pt">
     <td class="pn"></td>
-    <td><select name="pt_item" class="prod"><option value="">— not linked —</option>
+    <td><select name="pt_item" class="prod"><option value="">— not linked —</option>${newOpt("products")}
       ${products.map((p) => `<option value="${p.id}" ${Number(x.product_id) === p.id ? "selected" : ""}>${h(p.code)} · ${h(p.name)}</option>`).join("")}</select></td>
     <td><input name="pt_part" value="${h(x.part_no)}" placeholder="Part no"></td>
     <td><input name="pt_desc" value="${h(x.description)}" placeholder="Description"></td>
@@ -661,7 +746,7 @@ function lineRow(l, products, flag, type) {
   const nParts = Array.isArray(l.parts) ? l.parts.length : 0;
   return `<tr class="line">
     <td class="ln"></td>
-    <td ${type === "quotation" ? "hidden" : ""}><select name="product_id" class="prod ${l.found && l.product_id ? "auto" : ""}"><option value="">— not linked —</option>
+    <td ${type === "quotation" ? "hidden" : ""}><select name="product_id" class="prod ${l.found && l.product_id ? "auto" : ""}"><option value="">— not linked —</option>${newOpt("products")}
       ${products.map((p) => `<option value="${p.id}" ${l.product_id === p.id ? "selected" : ""}>${h(p.code)} · ${h(p.name)}${p[flag] ? "" : ` (not ${flag})`}</option>`).join("")}</select></td>
     <td><input name="party_part_no" value="${h(l.party_part_no)}"></td>
     <td><input name="description" value="${h(l.description)}">${type === "customer_po"
@@ -717,7 +802,7 @@ pages.docForm = async (type, id, preset = null) => {
     <form id="f" class="${showPane ? "split" : ""}">
       <div class="card hdr"><fieldset ${editable ? "" : "disabled"}><div class="form-grid">
         <label>${d.partyLabel} <span class="req">*</span>
-          <select name="party_id" id="party_id" class="${found && found.party ? "auto" : ""}"><option value="">— not in list / new —</option>
+          <select name="party_id" id="party_id" class="${found && found.party ? "auto" : ""}"><option value="">— not in list / new —</option>${newOpt(d.side === "sales" ? "customers" : "vendors")}
             ${parties.map((p) => `<option value="${p.id}" data-name="${h(p.name)}" data-gstin="${h(p.gstin)}" ${doc.party_id === p.id ? "selected" : ""}>${h(p.name)} (${h(p.code)})</option>`).join("")}
           </select></label>
         <label>${d.partyLabel} name as on document
@@ -963,6 +1048,29 @@ pages.docForm = async (type, id, preset = null) => {
     if (e.target.value) { $("#party_name").value = o.dataset.name; if (o.dataset.gstin) $("#party_gstin").value = o.dataset.gstin; }
     recalc();
   };
+  if (editable) {
+    const form = $("#party_id").closest("form") || document.querySelector("main");
+    quickNew(form, "#party_id", d.side === "sales" ? "customers" : "vendors", {
+      preset: () => ({ name: $("#party_name").value, gstin: $("#party_gstin").value }),
+      label: (r) => `${r.name} (${r.code})`,
+      attrs: (r) => `data-name="${h(r.name)}" data-gstin="${h(r.gstin)}"`,
+      onCreated: (r) => parties.push(r),
+    });
+    const sales = d.side === "sales";
+    quickNew(form, "select.prod", "products", {
+      preset: (s) => {
+        const r = s.closest("tr"), v = (n) => $(`[name=${n}]`, r)?.value || "";
+        const part = s.name === "pt_item";
+        return {
+          name: v(part ? "pt_desc" : "description"), uom: v(part ? "pt_uom" : "uom") || "NOS",
+          category: part ? "CP" : sales ? "FG" : "RM", sellable: sales && !part, purchasable: !sales || part,
+          customer_part_no: sales ? v(part ? "pt_part" : "party_part_no") : "", hsn: v("hsn"), gst_rate: v("gst_rate") || 18,
+          [sales ? "sale_rate" : "purchase_rate"]: v("rate"),
+        };
+      },
+      onCreated: (r) => products.push(r),
+    });
+  }
   if ($("[name=delivery_days]")) $("[name=delivery_days]").addEventListener("input", (e) => { e.target.value = e.target.value.replace(/\D/g, ""); });
   if (type === "purchase_order" && $("[name=delivery_days]")) {
     const showBy = () => {
@@ -1153,13 +1261,13 @@ pages.settings = async () => {
 pages.forbidden = () => layout(`<h1>Not allowed</h1><p>Your role does not have access to this page. Ask the Admin if you need it.</p><p><a class="btn" href="#/">Back to Home</a></p>`);
 pages.notFound = () => layout(`<h1>Page not found</h1><p><a class="btn" href="#/">Back to Home</a></p>`);
 
-const more = morePages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
+const more = morePages({ api, quickNew, newOpt, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
 const costing = costingPages({ api, layout, $ });
 const stockCheck = stockCheckPage({ api, layout, flash, $$, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
 const bank = bankPages({ api, layout, can, flash, $, $$, errorBox, busy });
 const plan = planPages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden(), bomCard: (p, ed) => more.bomCard(p, ed) });
 const pf = proformaPages({ api, layout, can, flash, $, $$, errorBox, busy, route, get S() { return S; }, forbidden: () => pages.forbidden() });
-const inv = invoicePages({ api, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
+const inv = invoicePages({ api, quickNew, newOpt, layout, can, flash, $, $$, errorBox, busy, get S() { return S; }, forbidden: () => pages.forbidden() });
 
 // ------------------------------------------------------------------ router
 async function loadMe() {

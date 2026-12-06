@@ -116,7 +116,7 @@ export function morePages(ctx) {
     if (!can("stock", "edit")) return ctx.forbidden();
     const [{ rows: items }, { rows: bom }] = await Promise.all([api("GET", "/api/stock"), api("GET", "/api/bom")]);
     const pre = params().get("item");
-    const opts = (sel, filter = () => true) => `<option value="">— pick item —</option>` + items.filter(filter)
+    const opts = (sel, filter = () => true) => `<option value="">— pick item —</option>${ctx.newOpt("products")}` + items.filter(filter)
       .map((p) => `<option value="${p.id}" ${String(sel) === String(p.id) ? "selected" : ""}>${h(p.code)} · ${h(p.name)} (${qtyFmt(p.balance)} ${h(p.uom || "")})</option>`).join("");
     const row = (sel, filter, qty = "") => `<tr><td><select name="product_id" class="prod wide">${opts(sel, filter)}</select></td>
       <td><input name="qty" inputmode="decimal" class="qty" value="${qty}"></td><td><button type="button" class="rm" title="Remove">✕</button></td></tr>`;
@@ -150,6 +150,11 @@ export function morePages(ctx) {
     };
     $$("input[name=kind]").forEach((r) => (r.onchange = sync)); sync();
     $("#add1").onclick = () => $("#l1").insertAdjacentHTML("beforeend", row());
+    ctx.quickNew($("#f"), "select.prod", "products", {
+      preset: () => ({ category: "RM", purchasable: true }),
+      label: (r) => `${r.code} · ${r.name} (0 ${r.uom || ""})`,
+      onCreated: (r) => items.push({ ...r, balance: 0 }),
+    });
     $("#add2").onclick = () => $("#l2").insertAdjacentHTML("beforeend", row(null, (p) => p.category !== "FG"));
     // Production: work out material used from each product's material per piece.
     const fillConsume = () => {
