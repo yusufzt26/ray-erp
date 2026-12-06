@@ -650,3 +650,40 @@ table.costtree tr.lvl1 td { background: rgba(27, 101, 166, .04); } table.costtre
   html[data-theme="dark"] .brief-card.c1 { --tone: #f0a24a; } html[data-theme="dark"] .brief-card.c2 { --tone: #4cc28c; }
   html[data-theme="dark"] .brief-card.c3 { --tone: #a98ae0; } html[data-theme="dark"] .brief-card.c4 { --tone: #ff8a7a; }
 }
+
+/* ---- Stock checks: warning box before saving */
+.warnmodal { position: fixed; inset: 0; background: rgba(15, 30, 45, .45); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 1rem; }
+.warnbox { background: var(--panel); border: 1px solid var(--line); border-top: 4px solid #d08a00; border-radius: 10px; max-width: 620px; width: 100%; padding: 1rem 1.2rem; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+.warnbox h2 { margin: 0 0 .5rem; font-size: 1.15rem; }
+.warnbox ul { margin: 0 0 .8rem; padding-left: 1.2rem; }
+.warnbox li { margin-bottom: .45rem; }
+.warnbox .buttons { display: flex; gap: .6rem; justify-content: flex-end; flex-wrap: wrap; }
+/* ---- Production: customer demand, rejected, sub-assemblies */
+.demand .tomake { font-weight: 700; color: var(--err-ink); }
+.demand .covered { color: var(--ok-ink); }
+.demand .addbar { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-top: .6rem; }
+.needtable tr.subrow td:first-child { padding-left: .6rem; }
+.needtable tr.lvl2 td:first-child { padding-left: 1.6rem; }
+.needtable tr.lvl3 td:first-child { padding-left: 2.6rem; }
+.needtable .subtag { display: inline-block; font-size: .72rem; padding: 0 .35rem; border-radius: 4px; background: #e1ebf5; color: var(--brand-2); margin-left: .3rem; }
+.rejq { color: var(--err-ink); }
+@media screen { html[data-theme="dark"] .warnbox { border-top-color: #e0a030; }
+  html[data-theme="dark"] .needtable .subtag { background: #22384d; color: #9cc3e8; } }
+@media (max-width: 760px) {
+  .grid.dtable, .grid.dtable tbody, .grid.dtable tr, .grid.dtable td { display: block; }
+  .grid.dtable tr:has(th) { display: none; }
+  .grid.dtable tr.drow { display: grid; grid-template-columns: repeat(3, 1fr); gap: .35rem .6rem; padding: .7rem .6rem; border-top: 1px solid var(--line); position: relative; }
+  .grid.dtable tr.drow td { border: 0; padding: 0; text-align: left !important; }
+  .grid.dtable td[data-label="Sales order"], .grid.dtable td[data-label="Product"] { grid-column: 1 / -1; }
+  .grid.dtable td.dpickcell { position: absolute; right: .6rem; top: .7rem; }
+  .grid.dtable td.dpickcell input { width: 1.4rem; height: 1.4rem; }
+  .grid.dtable td[data-label]::before { content: attr(data-label); display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+}
+@media (max-width: 760px) {
+  .scheck table.grid, .scheck table.grid tbody, .scheck table.grid tr, .scheck table.grid td { display: block; }
+  .scheck table.grid tr:has(th) { display: none; }
+  .scheck table.grid tr { padding: .6rem; border-top: 1px solid var(--line); }
+  .scheck table.grid td { border: 0; padding: .15rem 0; text-align: left !important; }
+  .scheck table.grid td[data-label]::before { content: attr(data-label); display: block; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .scheck table.grid td .btn { width: 100%; }
+}
