@@ -208,6 +208,44 @@ route("GET", "/api/dashboard", async (c) => {
   return json({ counts, recent });
 });
 
+// ---------------------------------------------------------------- quick search (top bar)
+// A few records matching the typed text, only from modules this role can open. Numbers that start with the text come first.
+route("GET", "/api/search", async (c) => {
+  if (!c.user) fail(401, "Please log in.");
+  const text = str(new URL(c.req.url).searchParams.get("q")).slice(0, 60);
+  if (text.length < 2) return json({ rows: [] });
+  const like = `%${text}%`, starts = `${text}%`;
+  const can = (m: string) => (c.perms[m] || "none") !== "none";
+  const dmy = (d: string | null) => (d ? d.split("-").reverse().join("/") : "");
+  const out: any[] = [];
+  if (can("sales_invoice")) {
+    for (const r of await q(`SELECT i.id, i.inv_no, to_char(i.inv_date, 'YYYY-MM-DD') AS d, i.total, COALESCE(NULLIF(cu.name, ''), SPLIT_PART(COALESCE(i.bill_to, ''), E'\n', 1)) AS party
+        FROM invoices i LEFT JOIN customers cu ON cu.id = i.customer_id
+        WHERE i.inv_no ILIKE $1 OR i.po_no ILIKE $1 OR cu.name ILIKE $1 ORDER BY (i.inv_no ILIKE $2) DESC, i.id DESC LIMIT 4`, [like, starts]))
+      out.push({ icon: "🧾", label: `${r.inv_no} · ${r.party || ""}`, sub: `Sales invoice ${dmy(r.d)}`, href: `#/invoices/${r.id}` });
+    for (const r of await q(`SELECT id, pi_no, to_char(pi_date, 'YYYY-MM-DD') AS d, party_name FROM proformas
+        WHERE pi_no ILIKE $1 OR party_name ILIKE $1 OR po_no ILIKE $1 ORDER BY (pi_no ILIKE $2) DESC, id DESC LIMIT 2`, [like, starts]))
+      out.push({ icon: "📄", label: `${r.pi_no} · ${r.party_name || ""}`, sub: `Proforma ${dmy(r.d)}`, href: `#/proforma/${r.id}` });
+  }
+  const types = Object.keys(DOC_TYPES).filter(can);
+  if (types.length)
+    for (const r of await q(`SELECT id, doc_type, ref_no, doc_no, to_char(doc_date, 'YYYY-MM-DD') AS d, party_name FROM documents
+        WHERE doc_type = ANY($3) AND (ref_no ILIKE $1 OR doc_no ILIKE $1 OR party_name ILIKE $1)
+        ORDER BY (ref_no ILIKE $2 OR doc_no ILIKE $2) DESC, id DESC LIMIT 5`, [like, starts, types])) {
+      const t = (DOC_TYPES as any)[r.doc_type];
+      const no = r.doc_no && r.doc_no !== r.ref_no ? `${r.ref_no} (${r.doc_no})` : r.ref_no;
+      out.push({ icon: t.icon, label: `${no || ""} · ${r.party_name || ""}`, sub: `${t.singular} ${dmy(r.d)}`, href: `#/d/${r.doc_type}/${r.id}` });
+    }
+  for (const [key, m] of Object.entries(MASTERS) as any) {
+    if (!can(key)) continue;
+    const extra = key === "products" ? " OR customer_part_no ILIKE $1 OR drawing_no ILIKE $1" : " OR gstin ILIKE $1";
+    for (const r of await q(`SELECT id, code, name${key === "products" ? ", customer_part_no AS part" : ""} FROM ${m.table}
+        WHERE active = 1 AND (code ILIKE $1 OR name ILIKE $1${extra}) ORDER BY (code ILIKE $2 OR name ILIKE $2) DESC, name LIMIT 3`, [like, starts]))
+      out.push({ icon: m.icon, label: `${r.name}`, sub: `${m.singular} ${r.code || ""}${r.part ? " · " + r.part : ""}`, href: `#/m/${key}/${r.id}` });
+  }
+  return json({ rows: out.slice(0, 10) });
+});
+
 // ---------------------------------------------------------------- masters
 route("GET", "/api/m/:master", async (c) => {
   const m = masterOf(c.params.master);
