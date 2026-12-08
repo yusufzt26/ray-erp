@@ -22,6 +22,7 @@ await p.goto(U);
 await p.waitForSelector("[name=username]");
 await p.fill("[name=username]", "admin"); await p.fill("[name=password]", "admin123"); await p.click("button");
 await p.waitForSelector("text=Welcome");
+await p.evaluate(() => localStorage.setItem("ray-popup-forms", "off")); // this run checks the forms as full pages; pop-ups are checked at the end
 ok(await p.isVisible("text=default admin password"), "default password warning");
 await p.screenshot({ path: join(SHOTS, "dash_empty.png") });
 
@@ -941,6 +942,33 @@ ok(await p.inputValue("#party_id") === "", "closing the pop-up leaves the vendor
   ok((r.used || []).some((u) => /\(.+ for rejected\)/.test(u)), "material used shows the share for rejected: " + (r.used || []).join(", "));
   const log = (await p.evaluate(async () => (await fetch("/api/production/log?from=2026-01-06&to=2026-01-06")).json())).rows.find((x) => x.rejected === 4);
   ok(log && log.used_items.length && log.used_items.every((i) => i.qty === i.for_rejected), "entry splits material: all of it on rejects when none are good");
+}
+// forms open in a pop-up window over the page you are on
+{
+  await p.evaluate(() => localStorage.removeItem("ray-popup-forms"));
+  await p.goto(U + "/#/m/customers"); await p.waitForSelector("text=＋ New Customer");
+  await p.click("text=＋ New Customer");
+  await p.waitForSelector(".pmodal iframe");
+  ok(await p.evaluate(() => location.hash) === "#/m/customers", "pop-up: the list stays behind the new-customer form");
+  const fr = p.frameLocator(".pmodal iframe");
+  await fr.locator("[name=name]").fill("Popup Test Motors");
+  await p.waitForFunction(() => document.querySelector("#ptitle")?.textContent.includes("Customer"));
+  await fr.locator("button[name=save]").click();
+  await p.waitForSelector(".pmodal", { state: "detached" });
+  await p.waitForSelector("text=Popup Test Motors");
+  ok(true, "pop-up: saving a customer closes it and the list behind shows the new one");
+  await p.goto(U + "/#/invoices"); await p.waitForSelector("text=＋ New Invoice");
+  await p.click("text=＋ New Invoice");
+  await fr.locator("#customer_id").waitFor();
+  await fr.locator("[name=po_no]").fill("TYPED");
+  await p.click(".pclose");
+  ok(await p.isVisible(".pask"), "pop-up: closing after typing asks first");
+  await p.click("[data-p=stay]");
+  ok(await p.isVisible(".pmodal") && await fr.locator("[name=po_no]").inputValue() === "TYPED", "pop-up: Keep filling keeps what was typed");
+  await p.click(".pclose"); await p.click("[data-p=close]");
+  ok(!(await p.isVisible(".pmodal")) && await p.evaluate(() => location.hash) === "#/invoices", "pop-up: Close goes back to the list");
+  await p.goto(U + "/?fresh=1#/payments/new?dir=in"); await p.waitForTimeout(1500);
+  ok(!(await p.isVisible(".pmodal")), "pop-up: a form opened from the address bar is still a full page");
 }
 ok(errors.length === 0, "no page errors " + errors.join(" | "));
 await b.close();

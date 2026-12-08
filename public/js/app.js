@@ -16,6 +16,7 @@ import { DASHBOARDS, renderBrief, renderDash } from "./dash.js";
 import { applyTheme, mountThemeBtn, themeBtnHtml } from "./theme.js";
 import { startUpdateCheck } from "./update.js";
 import { mountSearch, searchHtml } from "./search.js";
+import { IN_POPUP, popupHashChange, popupPageShown } from "./popup.js";
 import { bellHtml, forgetDevice, homeBanner, mountBell, startNotifications, stopNotifications, wireHomeBanner } from "./notify.js";
 
 // ------------------------------------------------------------------ helpers
@@ -92,7 +93,7 @@ function addInstallButton() {
 }
 window.addEventListener("appinstalled", () => { installPrompt = null; document.getElementById("install")?.remove(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-startUpdateCheck();
+if (!IN_POPUP) startUpdateCheck();
 
 // ------------------------------------------------------------------ layout
 function layout(body) {
@@ -1307,7 +1308,7 @@ async function loadMe() {
   const me = await api("GET", "/api/me");
   S = { user: me.user, perms: me.perms || {}, settings: me.settings || S.settings, defaultPw: me.defaultPw };
   addCategories(me.categories);
-  if (S.user) { applyTheme(S.user.theme); startNotifications(api); }
+  if (S.user) { applyTheme(S.user.theme); if (!IN_POPUP) startNotifications(api); }
 }
 
 // A slow page that finishes after a newer one would paint over it; if that happens, draw the current page again.
@@ -1315,7 +1316,7 @@ let routeSeq = 0, doneSeq = 0;
 async function route() {
   const seq = ++routeSeq;
   try { await routeInner(); } finally {
-    document.title = document.querySelector(".print-area")?.dataset.pdfName || "Ray Precicomp ERP"; if (seq < doneSeq) { flashes = shownFlashes.concat(flashes); route(); } else doneSeq = seq; }
+    document.title = document.querySelector(".print-area")?.dataset.pdfName || "Ray Precicomp ERP"; popupPageShown(); if (seq < doneSeq) { flashes = shownFlashes.concat(flashes); route(); } else doneSeq = seq; }
 }
 
 async function routeInner() {
@@ -1439,7 +1440,8 @@ document.addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-href]");
   if (tr) location.hash = tr.dataset.href;
 });
-window.addEventListener("hashchange", () => { scrollTo(0, 0); route(); });
+window.addEventListener("hashchange", (e) => { if (popupHashChange(e)) return; scrollTo(0, 0); route(); });
+window.addEventListener("popup-saved", () => route()); // something was saved in a pop-up form: show it in the list behind
 
 (async () => {
   try { await loadMe(); } catch { /* not logged in */ }
