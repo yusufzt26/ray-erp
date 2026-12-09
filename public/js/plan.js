@@ -33,6 +33,12 @@ export function rowStatus(l, todayIso) {
   if (l.done > 0) return ["In progress", "prog"];
   return ["Not started", "none"];
 }
+/** Priority of a plan row, set by the planner so the floor knows what to make first. */
+export const PRIO = { 1: ["🔴 Urgent", "p1"], 2: ["🟠 High", "p2"], 3: ["Normal", "p3"] };
+const prioOf = (l) => (PRIO[l.priority] ? Number(l.priority) : 3);
+const prioBadge = (l) => { const [t, c] = PRIO[prioOf(l)]; return `<span class="prio ${c}">${t}</span>`; };
+/** Rows still to make first, most urgent on top (planner's order within a priority); finished rows last. */
+export const byPriority = (lines) => [...lines].sort((a, b) => ((a.done >= a.planned_qty) - (b.done >= b.planned_qty)) || (prioOf(a) - prioOf(b)));
 const pct = (done, planned) => (planned > 0 ? Math.min(100, Math.round((done / planned) * 100)) : 0);
 const bar = (p, tone) => `<span class="pbar ${tone}" title="${p}%"><i style="width:${p}%"></i></span>`;
 
@@ -96,10 +102,11 @@ export function planPages(ctx) {
     const last = (() => { try { return JSON.parse(localStorage.getItem("prod_entry") || "{}"); } catch { return {}; } })();
 
     // entry bar, inside the plan: only the products of this released plan (one option per product, with what is still to make)
-    const planProducts = [...new Map(lines.map((l) => [String(l.product_id), l])).values()];
+    // most urgent first: a product's first row in priority order carries its tag
+    const planProducts = byPriority(lines).filter((l, i, all) => all.findIndex((x) => String(x.product_id) === String(l.product_id)) === i);
     const leftOf = (pid) => lines.filter((l) => String(l.product_id) === String(pid)).reduce((t, l) => t + Math.max(0, l.planned_qty - l.done), 0);
     const prodOpts = '<option value="">— pick product from the plan —</option>'
-      + planProducts.map((l) => `<option value="${l.product_id}">${h(l.code)} · ${h(l.name)} (to make ${qtyFmt(leftOf(l.product_id))})</option>`).join("");
+      + planProducts.map((l) => `<option value="${l.product_id}">${prioOf(l) < 3 && leftOf(l.product_id) > 0 ? PRIO[prioOf(l)][0] + " · " : ""}${h(l.code)} · ${h(l.name)} (to make ${qtyFmt(leftOf(l.product_id))})</option>`).join("");
     const entryBar = editable && released && lines.length ? `<form id="entry" class="card entrybar">
         <div class="ehead"><b>📝 Log production for this plan</b><span class="muted small">Part quantities are fine: every entry adds up and counts toward the plan. Good pieces go into stock. Material (RM / parts) comes out for good <b>and</b> rejected pieces (BOM × made + rejected), and the share used on rejects is shown.</span></div>
         <div class="efields">
@@ -149,11 +156,11 @@ export function planPages(ctx) {
           ${canScrap ? `<td><button type="button" class="btn small undoscrap" data-batch="${h(m.batch)}">Undo</button></td>` : ""}</tr>`).join("")}</table></div>` : ""}
     </details>`);
 
-    const rows = lines.map((l, i) => {
+    const rows = byPriority(lines).map((l, i) => {
       const [st, tone] = rowStatus(l, d.today);
-      return `<tr data-line="${l.id}" data-product="${l.product_id}">
+      return `<tr data-line="${l.id}" data-product="${l.product_id}" class="${tone === "done" ? "" : PRIO[prioOf(l)][1]}">
         <td class="ln">${i + 1}</td>
-        <td><b>${h(l.code)}</b> · ${h(l.name)}${l.notes ? `<div class="muted small">${h(l.notes)}</div>` : ""}</td>
+        <td>${prioOf(l) < 3 ? `<div class="prioline">${prioBadge(l)}</div>` : ""}<b>${h(l.code)}</b> · ${h(l.name)}${l.notes ? `<div class="muted small">${h(l.notes)}</div>` : ""}</td>
         <td data-label="Target">${dmy(l.target_date)}</td>
         <td data-label="Sales order">${l.order_id ? `<a href="#/d/customer_po/${l.order_id}">${h(l.order_no || "SO")}</a><div class="muted small">${h(l.order_party || "")}</div>` : '<span class="muted">—</span>'}</td>
         <td class="num" data-label="Planned">${qtyFmt(l.planned_qty)} <span class="muted small">${h(l.uom || "")}</span></td>
@@ -166,6 +173,11 @@ export function planPages(ctx) {
       </tr>`;
     }).join("");
 
+    // what the floor should make first: open Urgent / High rows, most urgent on top
+    const firstRows = byPriority(lines).filter((l) => l.done < l.planned_qty && prioOf(l) < 3);
+    const firstStrip = firstRows.length ? `<div class="card makefirst"><b>⚡ Make first</b>
+        ${firstRows.map((l) => `<span class="mf ${PRIO[prioOf(l)][1]}">${PRIO[prioOf(l)][0].split(" ")[0]} <b>${h(l.code)}</b> · ${h(l.name)} <i>${qtyFmt(l.planned_qty - l.done)} ${h(l.uom || "")} left${l.target_date ? ` · by ${dmy(l.target_date)}` : ""}</i></span>`).join("")}
+      </div>` : "";
     const planBlock = !plan ? `<div class="card empty">
         <p><b>No ${modWord} plan for this ${word}.</b> ${editable ? `${modTitle.slice(3)} is logged against its own plan: make this ${word}'s ${modWord} plan and release it.` : ""}</p>
         ${editable ? `<button class="btn" id="make">＋ Make this ${word}'s ${modWord} plan</button>` : ""}
@@ -178,6 +190,7 @@ export function planPages(ctx) {
         ${!released ? `<p class="small">${editable ? "Draft: check the rows, then press <b>Release plan</b> to log production against it." : "Draft: the planner is still working on this plan."}</p>` : ""}
         ${plan.notes ? `<p class="small">📝 ${h(plan.notes)}</p>` : ""}
       </div>
+      ${firstStrip}
       ${entryBar}
       <div class="scroll"><table class="grid plan">
         <tr><th>#</th><th>Product</th><th>Target</th><th>Sales order</th><th class="num">Planned</th><th class="num">Done</th><th class="num">Balance</th><th class="num">Hours left</th><th>Progress</th><th>Status</th><th></th></tr>
@@ -390,6 +403,7 @@ export function planPages(ctx) {
       .map((o) => `<option value="${o.id}" ${String(sel) === String(o.id) ? "selected" : ""}>${h(o.doc_no || "SO #" + o.id)} · ${h(o.party_name || "")}</option>`).join("");
     const row = (l = {}) => `<tr data-id="${l.id || ""}">
       <td><select name="product_id" class="prod wide">${prodOpts(l.product_id)}</select></td>
+      <td><select name="priority" class="prio-sel">${[1, 2, 3].map((n) => `<option value="${n}" ${prioOf(l) === n ? "selected" : ""}>${PRIO[n][0]}</option>`).join("")}</select></td>
       <td><input name="planned_qty" inputmode="decimal" class="qty" value="${l.planned_qty ?? ""}"></td>
       <td><input type="date" name="target_date" value="${l.target_date || plan.end_date}"></td>
       <td><select name="order_id">${orderOpts(l.order_id)}</select></td>
@@ -402,8 +416,9 @@ export function planPages(ctx) {
       <div id="err"></div>
       <form id="f" class="card">
         <p class="muted small">One row per product: how many to make and by when. Link a sales order if the row is made for one.
+          Set <b>Priority</b> to Urgent or High for what the floor must make first: those rows go to the top of the plan, under ⚡ Make first.
           Only ${modWord} items are listed; an item missing? Set its <b>Made in</b> in <a href="#/production/master">Production master</a>.</p>
-        <div class="scroll"><table class="lines planlines"><thead><tr><th>Product</th><th>Planned qty</th><th>Target date</th><th>Sales order</th><th>Note</th><th></th></tr></thead>
+        <div class="scroll"><table class="lines planlines"><thead><tr><th>Product</th><th>Priority</th><th>Planned qty</th><th>Target date</th><th>Sales order</th><th>Note</th><th></th></tr></thead>
           <tbody id="rows">${lines.map(row).join("")}${row()}</tbody></table></div>
         <button type="button" class="btn small" id="add">＋ Add row</button>
         <button type="button" class="btn small" id="copy">⧉ Copy rows from last ${word}</button>
@@ -438,7 +453,7 @@ export function planPages(ctx) {
       const prev = await api("GET", "/api/production?" + new URLSearchParams({ period: plan.period, date: addDays(plan.start_date, -1), module: plan.module }));
       if (!prev.lines.length) { e.target.textContent = `No plan last ${word}`; e.target.disabled = true; return; }
       $$("#rows tr").forEach((tr) => { if (!$("[name=product_id]", tr).value) tr.remove(); });
-      $("#rows").insertAdjacentHTML("beforeend", prev.lines.map((l) => row({ product_id: l.product_id, planned_qty: l.planned_qty, notes: l.notes })).join(""));
+      $("#rows").insertAdjacentHTML("beforeend", prev.lines.map((l) => row({ product_id: l.product_id, planned_qty: l.planned_qty, notes: l.notes, priority: l.priority })).join(""));
     };
     $("#del").onclick = async (e) => {
       const b = e.target;
@@ -455,7 +470,7 @@ export function planPages(ctx) {
       const btn = $("button.primary", e.target);
       const body = {
         notes: e.target.plan_notes.value,
-        lines: $$("#rows tr").map((tr) => ({ id: tr.dataset.id, ...Object.fromEntries(["product_id", "planned_qty", "target_date", "order_id", "notes"].map((k) => [k, $(`[name=${k}]`, tr).value])) }))
+        lines: $$("#rows tr").map((tr) => ({ id: tr.dataset.id, ...Object.fromEntries(["product_id", "priority", "planned_qty", "target_date", "order_id", "notes"].map((k) => [k, $(`[name=${k}]`, tr).value])) }))
           .filter((l) => l.product_id),
       };
       busy(btn, true, "Saving…");

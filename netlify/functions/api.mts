@@ -1457,7 +1457,7 @@ function planRange(period: string, day: string) {
 }
 const planPeriod = (v: unknown) => (str(v) === "month" ? "month" : "week");
 const PLAN_LINES_SQL = `SELECT l.id, l.plan_id, l.line_no, l.product_id, p.code, p.name, p.uom, p.cycle_time, l.planned_qty,
-    to_char(l.target_date, 'YYYY-MM-DD') AS target_date, l.order_id, d.doc_no AS order_no, d.party_name AS order_party, l.notes,
+    to_char(l.target_date, 'YYYY-MM-DD') AS target_date, l.order_id, d.doc_no AS order_no, d.party_name AS order_party, l.notes, l.priority,
     COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0) AS done
   FROM production_plan_lines l JOIN products p ON p.id = l.product_id LEFT JOIN documents d ON d.id = l.order_id`;
 const PLAN_TOTALS_SQL = `SELECT pl.id, pl.period, pl.module, to_char(pl.start_date, 'YYYY-MM-DD') AS start_date, to_char(pl.end_date, 'YYYY-MM-DD') AS end_date, pl.status,
@@ -1773,11 +1773,11 @@ route("GET", "/api/production/open-lines", async (c) => {
   require(c, "production", "edit");
   const day = isoDate(new URL(c.req.url).searchParams.get("date")) || todayIso();
   const rows = await q(`SELECT l.id, l.product_id, pl.period, to_char(pl.start_date, 'YYYY-MM-DD') AS start_date, to_char(pl.end_date, 'YYYY-MM-DD') AS end_date,
-      l.planned_qty, to_char(l.target_date, 'YYYY-MM-DD') AS target_date, d.doc_no AS order_no,
+      l.planned_qty, l.priority, to_char(l.target_date, 'YYYY-MM-DD') AS target_date, d.doc_no AS order_no,
       COALESCE((SELECT SUM(g.qty) FROM production_logs g WHERE g.line_id = l.id), 0) AS done
     FROM production_plan_lines l JOIN production_plans pl ON pl.id = l.plan_id LEFT JOIN documents d ON d.id = l.order_id
     WHERE pl.status = 'Released' AND pl.start_date <= $1 AND pl.end_date >= $1
-    ORDER BY (pl.period = 'week') DESC, l.target_date NULLS LAST, l.id`, [day]);
+    ORDER BY l.priority, (pl.period = 'week') DESC, l.target_date NULLS LAST, l.id`, [day]);
   return json({ rows: rows.map((r) => ({ ...r, planned_qty: Number(r.planned_qty), done: Number(r.done) })) });
 });
 
@@ -1831,7 +1831,7 @@ route("PUT", "/api/production/:id", async (c) => {
   if (!plan) fail(404, "Plan not found");
   const lines = (Array.isArray(c.body.lines) ? c.body.lines : []).slice(0, 300)
     .map((l: any) => ({ id: num(l.id), product_id: num(l.product_id), planned_qty: num(l.planned_qty), target_date: isoDate(l.target_date) || plan.end_date,
-      order_id: num(l.order_id), notes: str(l.notes) || null }))
+      order_id: num(l.order_id), notes: str(l.notes) || null, priority: [1, 2, 3].includes(Number(l.priority)) ? Number(l.priority) : 3 }))
     .filter((l: any) => l.product_id);
   for (const l of lines) if (!l.planned_qty || l.planned_qty <= 0) fail(400, "Every row needs a planned quantity above zero.");
   await tx(async (query) => {
@@ -1844,11 +1844,11 @@ route("PUT", "/api/production/:id", async (c) => {
     let n = 0;
     for (const l of lines) {
       n++;
-      const vals = [l.product_id, l.planned_qty, l.target_date, l.order_id, l.notes, n];
-      const upd = l.id ? await query(`UPDATE production_plan_lines SET product_id = $1, planned_qty = $2, target_date = $3, order_id = $4, notes = $5, line_no = $6
-        WHERE id = $7 AND plan_id = $8 RETURNING id`, [...vals, l.id, id]) : [];
-      if (!upd.length) await query(`INSERT INTO production_plan_lines (product_id, planned_qty, target_date, order_id, notes, line_no, plan_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...vals, id]);
+      const vals = [l.product_id, l.planned_qty, l.target_date, l.order_id, l.notes, n, l.priority];
+      const upd = l.id ? await query(`UPDATE production_plan_lines SET product_id = $1, planned_qty = $2, target_date = $3, order_id = $4, notes = $5, line_no = $6, priority = $7
+        WHERE id = $8 AND plan_id = $9 RETURNING id`, [...vals, l.id, id]) : [];
+      if (!upd.length) await query(`INSERT INTO production_plan_lines (product_id, planned_qty, target_date, order_id, notes, line_no, priority, plan_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [...vals, id]);
     }
     await query("UPDATE production_plans SET notes = $1 WHERE id = $2", [str(c.body.notes) || null, id]);
   });

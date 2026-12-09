@@ -181,10 +181,13 @@ await p.click("#make"); await p.waitForSelector("text=Save plan");
 await p.selectOption("#rows tr:first-child [name=product_id]", "1"); await p.fill("#rows tr:first-child [name=planned_qty]", "200");
 await p.click("#add"); await p.selectOption("#rows tr:nth-child(2) [name=product_id]", "3"); await p.fill("#rows tr:nth-child(2) [name=planned_qty]", "50");
 await p.fill("#rows tr:nth-child(2) [name=target_date]", "2020-01-06");
+await p.selectOption("#rows tr:first-child [name=priority]", "1");
 await p.fill("#rows tr:first-child [name=notes]", "For Monday dispatch"); await p.fill("[name=plan_notes]", "Fuel line first, connectors after.");
 await p.screenshot({ path: join(SHOTS, "plan_edit.png"), fullPage: true });
 await p.click("button:has-text('Save plan')"); await p.waitForSelector("text=Release plan");
 ok(await p.isVisible(".pill:has-text('Draft')") && !(await p.isVisible("button.plus")), "plan saved as draft, no Log buttons yet");
+ok((await p.textContent("table.plan tr:nth-child(2)")).includes("Urgent") && (await p.textContent(".makefirst")).includes("Make first"),
+  "Urgent row goes to the top of the plan, under Make first");
 await p.click("#release"); await p.waitForSelector("text=plan released");
 ok((await p.textContent(".modtabs a.on")).includes("Released · 2 rows") && (await p.textContent(".modtabs a:not(.on)")).includes("no plan this week"),
   "Pipe forming plan released on its own; Assembly has no plan");
