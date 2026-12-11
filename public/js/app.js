@@ -7,6 +7,7 @@ import { docPrint } from "./docprint.js";
 import { ewayPage } from "./eway.js";
 import { attachSuggest } from "./suggest.js";
 import { saveWorkbook } from "./download.js";
+import { loadXLSX } from "./xlsx.js";
 import { bankPages } from "./bank.js";
 import { planPages } from "./plan.js";
 import { proformaButton, proformaPages } from "./proforma.js";
@@ -192,7 +193,9 @@ pages.dashboard = async () => {
   const sp = new URLSearchParams(location.hash.split("?")[1] || "");
   const asked = sp.get("view");
   const view = views.includes(asked) ? asked : "today";
-  const d = view === "today" ? await api("GET", "/api/brief?" + new URLSearchParams({ date: sp.get("date") || "" })) : await api("GET", `/api/dash/${view}`);
+  // when the app opens on Home, index.html has already asked for today's brief; use that answer once
+  const early = window.RAY_BRIEF; window.RAY_BRIEF = null;
+  const d = view === "today" ? (early && !sp.toString() && await early.then((r) => (r && r.ok ? r.json() : null)).catch(() => null)) || await api("GET", "/api/brief?" + new URLSearchParams({ date: sp.get("date") || "" })) : await api("GET", `/api/dash/${view}`);
   layout(`
     <div class="head"><h1>Welcome, ${h(S.user.full_name)}</h1>
       ${views.length > 1 ? `<div class="tabs dtabs">${views.map((k) => `<a href="#/?view=${k}" class="${k === view ? "on" : ""}">${DASHBOARDS[k].icon} ${DASHBOARDS[k].label}</a>`).join("")}</div>` : ""}</div>
@@ -535,7 +538,8 @@ pages.masterForm = async (master, id) => {
 };
 
 // ------------------------------------------------------------------ Excel / CSV
-function downloadSheet(aoa, sheetName, filename, fmt, extraSheets = []) {
+async function downloadSheet(aoa, sheetName, filename, fmt, extraSheets = []) {
+  await loadXLSX();
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws["!cols"] = aoa[0].map((hd) => ({ wch: Math.max(12, Math.min(40, String(hd).length + 4)) }));
@@ -607,6 +611,7 @@ pages.masterImport = (master) => {
 
 async function sheetToRows(master, file) {
   const m = MASTERS[master];
+  await loadXLSX();
   const wb = XLSX.read(await file.arrayBuffer(), { type: "array", raw: file.name.toLowerCase().endsWith(".csv") });
   const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: "", raw: true });
   const lookup = { code: "code", "item code": "code" };
@@ -707,6 +712,7 @@ pages.docUpload = (type) => {
         if (ex.scanned) { say("This PDF is a scan. Reading it with text recognition…"); ex = await readScannedPdf(buf, type, gst, progress); }
       } else if (kind === "sheet") {
         ext = name.endsWith(".csv") ? "csv" : name.endsWith(".xls") ? "xls" : "xlsx";
+        await loadXLSX();
         const wb = XLSX.read(await file.arrayBuffer(), { type: "array", raw: ext === "csv", cellDates: false });
         ex = readSheet(XLSX, wb, type, gst);
         preview = XLSX.utils.sheet_to_html(wb.Sheets[wb.SheetNames[0]], { header: "", footer: "" });
@@ -1304,7 +1310,9 @@ const inv = invoicePages({ api, quickNew, newOpt, layout, can, flash, $, $$, err
 
 // ------------------------------------------------------------------ router
 async function loadMe() {
-  const me = await api("GET", "/api/me");
+  // On opening the app, index.html has already asked for /api/me while the app files were loading; use that answer once.
+  const early = window.RAY_ME; window.RAY_ME = null;
+  const me = (early && await early.then((r) => (r && r.ok ? r.json() : null)).catch(() => null)) || await api("GET", "/api/me");
   S = { user: me.user, perms: me.perms || {}, settings: me.settings || S.settings, defaultPw: me.defaultPw };
   addCategories(me.categories);
   if (S.user) { applyTheme(S.user.theme); startNotifications(api); }
@@ -1443,5 +1451,7 @@ window.addEventListener("hashchange", () => { scrollTo(0, 0); route(); });
 
 (async () => {
   try { await loadMe(); } catch { /* not logged in */ }
-  route();
+  // once the first page is on screen, fetch the Excel tool in the background
+  const later = window.requestIdleCallback || ((f) => setTimeout(f, 1500));
+  route().finally(() => { window.RAY_BRIEF = null; later(() => loadXLSX().catch(() => {})); });
 })();

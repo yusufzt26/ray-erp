@@ -103,10 +103,17 @@ route("POST", "/api/login", async (c) => {
 
 route("POST", "/api/logout", async () => json({ ok: true }, 200, { "set-cookie": clearCookie() }));
 
+// "Is admin still on the default password?" takes about 0.1 s to work out, so the answer is kept per password.
+const defaultPwSeen = new Map<string, boolean>();
+async function isDefaultPw(hash: string) {
+  if (!defaultPwSeen.has(hash)) defaultPwSeen.set(hash, await bcrypt.compare("admin123", hash));
+  return defaultPwSeen.get(hash)!;
+}
+
 route("GET", "/api/me", async (c) => {
   if (!c.user) return json({ user: null });
   const settings = Object.fromEntries((await q("SELECT key, value FROM settings WHERE key NOT IN ('session_secret', 'vapid_keys')")).map((r) => [r.key, r.value]));
-  const defaultPw = c.user.username === "admin" && (await bcrypt.compare("admin123", c.user.password_hash));
+  const defaultPw = c.user.username === "admin" && (await isDefaultPw(c.user.password_hash));
   const { password_hash, ...user } = c.user;
   const categories = Object.entries(PRODUCT_CATEGORIES).map(([code, name]) => ({ code, name }));
   return json({ user, perms: c.perms, settings, defaultPw, categories });
@@ -3519,11 +3526,11 @@ export default async (req: Request, _context?: Context) => {
       if (!match) continue;
       const uid = await readSession(req);
       const user = uid ? await one<User>("SELECT * FROM users WHERE id = $1 AND active = 1", [uid]) : null;
-      const perms = user ? await permissionsFor(user.role) : {};
+      // role rights and the item category list are read at the same time
+      const [perms] = await Promise.all([user ? permissionsFor(user.role) : {}, loadCategories()]);
       let body: any = {};
       if (method !== "GET" && (req.headers.get("content-type") || "").includes("application/json")) body = await req.json().catch(() => ({}));
       const params = Object.fromEntries(Object.entries(match.groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]));
-      await loadCategories();
       return await fn({ req, user, perms, params, body });
     }
     return json({ error: "Not found" }, 404);

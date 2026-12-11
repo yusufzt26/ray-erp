@@ -2,6 +2,7 @@
 // and post the rest (charges, salaries, taxes...) as expenses.
 
 import { saveSheets } from "./download.js";
+import { loadXLSX } from "./xlsx.js";
 
 const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const money = (n) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -230,6 +231,7 @@ export function bankPages({ api, layout, can, flash, $, $$, errorBox, busy }) {
       const accId = $("#upacc") ? $("#upacc").value : "";
       if ($("#upacc") && !accId) { $("#up").innerHTML = errorBox(["Pick the bank account this statement is for, then choose the file again."]); file.value = ""; return; }
       try {
+        await loadXLSX();
         const wb = XLSX.read(await f.arrayBuffer(), { type: "array", cellDates: false });
         const rows = readStatement(XLSX, wb);
         if (!rows.length) { $("#up").innerHTML = errorBox(["No entries found. The file needs columns for date, description, and withdrawal / deposit (or amount with Dr/Cr). Please download the statement as Excel or CSV."]); return; }

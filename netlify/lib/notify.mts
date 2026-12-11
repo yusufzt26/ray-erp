@@ -1,5 +1,7 @@
-import webpush from "web-push";
 import { one, q } from "./db.mts";
+
+// web-push is only needed when a pop-up is sent, so it is loaded then (keeps the server quick to start).
+const webpushLib = async () => (await import("web-push")).default;
 
 // WhatsApp-style alerts. Every event goes into the notifications feed (the bell in the app)
 // and is pushed as a pop-up to each phone / PC that turned notifications on, even when the
@@ -27,7 +29,7 @@ export async function vapidKeys() {
   const env = (k: string) => (globalThis as any).Netlify?.env?.get?.(k) ?? process.env[k];
   if (env("VAPID_PUBLIC_KEY") && env("VAPID_PRIVATE_KEY")) keys = { publicKey: env("VAPID_PUBLIC_KEY"), privateKey: env("VAPID_PRIVATE_KEY") };
   else {
-    const made = webpush.generateVAPIDKeys();
+    const made = (await webpushLib()).generateVAPIDKeys();
     await q("INSERT INTO settings (key, value) VALUES ('vapid_keys', $1) ON CONFLICT (key) DO NOTHING", [JSON.stringify(made)]);
     keys = JSON.parse((await one<{ value: string }>("SELECT value FROM settings WHERE key = 'vapid_keys'"))!.value);
   }
@@ -69,6 +71,7 @@ export async function notify(e: Event) {
     const subs = await q("SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ANY($1)", [people.map((p) => p.id)]);
     if (!subs.length) return;
     const { publicKey, privateKey } = await vapidKeys();
+    const webpush = await webpushLib();
     const unread: Record<number, number> = {};
     for (const p of people) {
       const r = await one(`SELECT COUNT(*)::int AS n FROM notifications WHERE id > $1 AND (user_id = $2 OR (user_id IS NULL AND COALESCE(actor_id,0) <> $2 AND module = ANY($3)))`,

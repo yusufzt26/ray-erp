@@ -1,10 +1,13 @@
 // Saves an Excel / CSV file. The file is made in the browser, sent to the server once, and then
 // opened from a normal link: that works in every browser and in the installed phone app, where
 // downloads of in-page files are often blocked.
+import { loadXLSX } from "./xlsx.js";
+
 const CSRF = { "content-type": "application/json", "x-requested-with": "ray-erp" };
 
 export async function saveWorkbook(wb, filename, fmt = "xlsx") {
   const bookType = fmt === "csv" ? "csv" : "xlsx";
+  await loadXLSX();
   try {
     const data = XLSX.write(wb, { bookType, type: "base64" });
     const res = await fetch("/api/download", { method: "POST", headers: CSRF, credentials: "same-origin", body: JSON.stringify({ name: filename, fmt: bookType, data }) });
@@ -20,7 +23,8 @@ export async function saveWorkbook(wb, filename, fmt = "xlsx") {
 }
 
 /** One sheet (or several, Excel only) from arrays of rows. */
-export function saveSheets(filename, sheets, fmt = "xlsx") {
+export async function saveSheets(filename, sheets, fmt = "xlsx") {
+  await loadXLSX();
   const wb = XLSX.utils.book_new();
   for (const [name, aoa, cols] of fmt === "csv" ? sheets.slice(0, 1) : sheets) {
     const ws = XLSX.utils.aoa_to_sheet(aoa);

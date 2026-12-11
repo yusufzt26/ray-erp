@@ -1,6 +1,6 @@
 // Lets the ERP be installed as an app. Pages and data always come fresh from
 // the server; the saved copy of the app files is used only when offline.
-const CACHE = "ray-erp-v3";
+const CACHE = "ray-erp-v4";
 self.addEventListener("install", (e) => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(
   caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
@@ -8,10 +8,20 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
   e.respondWith(fetch(e.request).then((res) => {
-    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+    if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy).then(() => dropOldAssets(c, url))); }
     return res;
   }).catch(() => caches.match(e.request).then((r) => r || new Response("You are offline. Connect to the internet and try again.", { status: 503, headers: { "content-type": "text/plain" } }))));
 });
+
+// Each build has new /assets/app-<id>.js and style-<id>.css files: keep only the newest saved copy of each.
+async function dropOldAssets(cache, url) {
+  const m = url.pathname.match(/^\/assets\/([a-z]+)-[^/]+$/);
+  if (!m) return;
+  for (const req of await cache.keys()) {
+    const p = new URL(req.url).pathname;
+    if (p !== url.pathname && p.startsWith(`/assets/${m[1]}-`)) await cache.delete(req);
+  }
+}
 
 // ---- WhatsApp-style pop-up alerts (web push) ----
 // If the app is open and on screen, the page shows its own pop-up with a sound;
