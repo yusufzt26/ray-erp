@@ -37,6 +37,7 @@ export function popupHashChange(e) {
     parent.postMessage({ rayPopup: "moved", hash: location.hash }, location.origin);
     return false;
   }
+  if (/^\/login/.test(pathOf(location.hash))) { while (wins.length) closePopup(wins[0], false); return false; } // logged out
   if (box) closePopup(box, false); // the back button or a link behind: the window showing goes away (minimised ones stay)
   if (off() || !e?.oldURL || !isFormPath(pathOf(location.hash)) || isFormPath(pathOf(e.oldURL))) return false;
   const target = location.hash;
@@ -62,7 +63,7 @@ function openPopup(hash) {
   win.dataset.start = hash;
   win._back = back;
   win._title = "Loading…";
-  document.body.append(win);
+  document.documentElement.append(win); // outside <body>: each page redraws the body, and a moved frame would lose what was typed
   wins.push(win);
   box = win;
   document.body.classList.add("noscroll");
@@ -140,7 +141,7 @@ function drawTray() {
       const win = wins[Number(b.dataset.w)];
       if (b.classList.contains("ptx")) askClose(win); else restore(win);
     });
-    document.body.append(tray);
+    document.documentElement.append(tray);
   }
   const html = parked.map((w) => {
     const i = wins.indexOf(w), t = h(w._title);

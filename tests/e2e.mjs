@@ -968,6 +968,9 @@ ok(await p.inputValue("#party_id") === "", "closing the pop-up leaves the vendor
   // minimise: the window parks in the strip at the bottom, a second one can be opened, then the first restored as it was
   await p.click(".pmin");
   ok(!(await p.isVisible(".pmodal")) && await p.isVisible(".ptray .pchip"), "pop-up: minimise parks the window in the bottom strip");
+  await p.evaluate(() => { location.hash = "#/m/customers"; }); await p.waitForSelector("text=＋ New Customer");
+  ok(await p.isVisible(".ptray .pchip"), "pop-up: a minimised window stays while moving to another page");
+  await p.evaluate(() => { location.hash = "#/invoices"; }); await p.waitForSelector("text=＋ New Invoice");
   await p.click("text=＋ New Invoice");
   await p.waitForSelector(".pmodal:not([hidden]) iframe");
   await p.click(".pmodal:not([hidden]) .pmin");
