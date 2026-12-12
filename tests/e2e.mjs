@@ -952,7 +952,7 @@ ok(await p.inputValue("#party_id") === "", "closing the pop-up leaves the vendor
   ok(await p.evaluate(() => location.hash) === "#/m/customers", "pop-up: the list stays behind the new-customer form");
   const fr = p.frameLocator(".pmodal iframe");
   await fr.locator("[name=name]").fill("Popup Test Motors");
-  await p.waitForFunction(() => document.querySelector("#ptitle")?.textContent.includes("Customer"));
+  await p.waitForFunction(() => document.querySelector(".pmodal:not([hidden]) .ptitle")?.textContent.includes("Customer"));
   await fr.locator("button[name=save]").click();
   await p.waitForSelector(".pmodal", { state: "detached" });
   await p.waitForSelector("text=Popup Test Motors");
@@ -965,7 +965,19 @@ ok(await p.inputValue("#party_id") === "", "closing the pop-up leaves the vendor
   ok(await p.isVisible(".pask"), "pop-up: closing after typing asks first");
   await p.click("[data-p=stay]");
   ok(await p.isVisible(".pmodal") && await fr.locator("[name=po_no]").inputValue() === "TYPED", "pop-up: Keep filling keeps what was typed");
-  await p.click(".pclose"); await p.click("[data-p=close]");
+  // minimise: the window parks in the strip at the bottom, a second one can be opened, then the first restored as it was
+  await p.click(".pmin");
+  ok(!(await p.isVisible(".pmodal")) && await p.isVisible(".ptray .pchip"), "pop-up: minimise parks the window in the bottom strip");
+  await p.click("text=＋ New Invoice");
+  await p.waitForSelector(".pmodal:not([hidden]) iframe");
+  await p.click(".pmodal:not([hidden]) .pmin");
+  ok(await p.locator(".ptray .pchip").count() === 2, "pop-up: two windows minimised together");
+  await p.click(".ptray .pchip:first-child .pgo");
+  ok(await p.locator(".ptray .pchip").count() === 1 && await p.locator(".pmodal:not([hidden])").count() === 1, "pop-up: restoring one shows it, the other stays minimised");
+  ok(await p.frameLocator(".pmodal:not([hidden]) iframe").locator("[name=po_no]").inputValue() === "TYPED", "pop-up: a restored window keeps what was typed");
+  await p.click(".ptray .ptx");
+  ok(!(await p.isVisible(".ptray")), "pop-up: closing a minimised window from the strip");
+  await p.click(".pmodal:not([hidden]) .pclose"); await p.click("[data-p=close]");
   ok(!(await p.isVisible(".pmodal")) && await p.evaluate(() => location.hash) === "#/invoices", "pop-up: Close goes back to the list");
   await p.goto(U + "/?fresh=1#/payments/new?dir=in"); await p.waitForTimeout(1500);
   ok(!(await p.isVisible(".pmodal")), "pop-up: a form opened from the address bar is still a full page");

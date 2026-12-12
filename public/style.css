@@ -831,9 +831,26 @@ table.master select.madein { min-width: 10.5rem; }
   border-top: 4px solid var(--brand-2); box-shadow: 0 18px 60px rgba(0,0,0,.35); }
 .phead { display: flex; align-items: center; gap: .6rem; padding: .5rem .6rem .5rem 1rem; background: var(--panel); border-bottom: 1px solid var(--line); }
 .phead h2 { margin: 0; font-size: 1.1rem; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pfull { font-size: .85rem; color: var(--muted); text-decoration: none; padding: .25rem .5rem; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
-.pfull:hover { color: var(--ink); }
-.pclose { font-size: 1.35rem; }
+.phead { gap: .3rem; }
+.picon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 2.1rem; height: 2.1rem; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); cursor: pointer; text-decoration: none; }
+.picon svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.picon:hover, .picon:focus-visible { background: var(--line); color: var(--ink); }
+.pclose:hover, .pclose:focus-visible, .ptx:hover, .ptx:focus-visible { background: #c42b1c; color: #fff; }
+.pmodal[hidden] { display: none; }
+/* minimised windows: a strip at the bottom of the screen */
+.ptray { position: fixed; left: 50%; transform: translateX(-50%); bottom: .6rem; z-index: 91; display: flex; gap: .4rem; max-width: calc(100vw - 1.2rem); overflow-x: auto;
+  padding: .35rem; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.22); }
+.pchip { flex: none; display: inline-flex; align-items: center; border: 1px solid var(--line); border-top: 3px solid var(--brand-2); border-radius: 7px; background: var(--bg); }
+.pchip.dirty { border-top-color: #e0a030; }
+.pgo { display: inline-flex; align-items: center; gap: .4rem; max-width: 15rem; padding: .35rem .3rem .35rem .55rem; border: 0; background: none; color: var(--ink); font: inherit; font-size: .88rem; font-weight: 600; cursor: pointer; }
+.pgo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pgo svg { flex: none; width: 1rem; height: 1rem; fill: none; stroke: var(--brand-2); stroke-width: 1.6; }
+.pgo:hover span { text-decoration: underline; }
+.ptx { width: 1.8rem; height: 1.8rem; margin-right: .15rem; }
+.ptx svg { width: .85rem; height: .85rem; }
+body:has(.ptray) main { padding-bottom: 4.5rem; }
+body:has(.ptray) .pmodal { padding-bottom: 4.2rem; }
 .pask { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .55rem 1rem; background: #fff4e0; border-bottom: 1px solid #e8c88a; color: #6b4300; }
 .pask span { flex: 1 1 16rem; font-weight: 600; }
 .pask[hidden] { display: none; }
@@ -844,11 +861,20 @@ html.inpopup main { padding-top: .7rem; }
 @media (max-width: 760px) {
   .pmodal { padding: 0; }
   .pbox { width: 100%; height: 100%; border-radius: 0; }
-  .pfull span { display: none; }
+  .ptray { left: 0; right: 0; transform: none; bottom: 0; max-width: none; border-radius: 10px 10px 0 0; border-bottom: 0; padding-bottom: calc(.35rem + env(safe-area-inset-bottom)); }
+  .pgo { max-width: 11rem; }
+  body:has(.ptray) .pmodal { padding-bottom: 3.3rem; }
+  .picon { width: 2.4rem; height: 2.4rem; }
 }
 @media screen {
   html[data-theme="dark"] .pmodal { background: rgba(0, 0, 0, .7); }
   html[data-theme="dark"] .pbox { border: 1px solid #2f4458; border-top: 4px solid #5aa0e0; box-shadow: 0 18px 60px rgba(0,0,0,.7); }
   html[data-theme="dark"] .pask { background: #3a2e18; border-color: #6b5320; color: #f0c878; }
+  html[data-theme="dark"] .picon:hover, html[data-theme="dark"] .picon:focus-visible { background: #2f4458; }
+  html[data-theme="dark"] .pclose:hover, html[data-theme="dark"] .ptx:hover { background: #c42b1c; color: #fff; }
+  html[data-theme="dark"] .ptray { border-color: #2f4458; box-shadow: 0 6px 24px rgba(0,0,0,.6); }
+  html[data-theme="dark"] .pchip { border-color: #2f4458; border-top-color: #5aa0e0; }
+  html[data-theme="dark"] .pchip.dirty { border-top-color: #e0a030; }
+  html[data-theme="dark"] .pgo svg { stroke: #5aa0e0; }
 }
-@media print { .pmodal { display: none; } }
+@media print { .pmodal, .ptray { display: none; } }
