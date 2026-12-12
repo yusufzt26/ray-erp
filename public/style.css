@@ -863,7 +863,8 @@ html.inpopup main { padding-top: .7rem; }
   .pmodal { padding: 0; }
   .pbox { width: 100%; height: 100%; border-radius: 0; }
   .ptray { left: 0; right: 0; transform: none; bottom: 0; max-width: none; border-radius: 10px 10px 0 0; border-bottom: 0; padding-bottom: calc(.35rem + env(safe-area-inset-bottom)); }
-  .pgo { max-width: 11rem; }
+  .pchip { flex: 1 1 0; min-width: 6.8rem; max-width: 12rem; }
+  .pgo { flex: 1; min-width: 0; max-width: none; font-size: .84rem; padding-left: .45rem; }
   html:has(> .ptray) > .pmodal { padding-bottom: 3.3rem; }
   .picon { width: 2.4rem; height: 2.4rem; }
 }
