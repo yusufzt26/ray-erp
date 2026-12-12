@@ -144,9 +144,9 @@ function drawTray() {
     document.documentElement.append(tray);
   }
   const html = parked.map((w) => {
-    const i = wins.indexOf(w), t = h(w._title);
+    const i = wins.indexOf(w), t = h(w._title), short = h(String(w._title).replace(/^New\s+(Sales\s+)?/i, "")); // "New Sales Invoice" → "Invoice"
     return `<span class="pchip${isDirty(w) ? " dirty" : ""}"><button type="button" class="pgo" data-w="${i}" title="${t}">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11"/></svg><span>${t}</span></button>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11"/></svg><span>${short}</span></button>
       <button type="button" class="picon ptx" data-w="${i}" title="Close" aria-label="Close ${t}">${ICON.close}</button></span>`;
   }).join("");
   if (tray._html !== html) { tray.innerHTML = html; tray._html = html; }
