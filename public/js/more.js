@@ -14,6 +14,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const monthName = (ym) => { const [y, m] = ym.split("-"); return `${MONTHS[Number(m) - 1]} ${y}`; };
 
 import { saveSheets } from "./download.js";
+import { loadXLSX } from "./xlsx.js";
 
 /** A delete button that asks "sure?" on the page instead of a popup. */
 function confirmButton(btn, action) {
@@ -712,6 +713,7 @@ export function morePages(ctx) {
       const files = [...e.target.files];
       if (!files.length) return;
       const { readOldRecords } = await import("./loaddata.js");
+      await loadXLSX();
       const wbs = [];
       for (const f of files) wbs.push({ name: f.name, wb: XLSX.read(await f.arrayBuffer(), { type: "array" }) });
       const { found, bundle } = readOldRecords(XLSX, wbs);

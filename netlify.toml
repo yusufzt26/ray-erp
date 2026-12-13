@@ -1,6 +1,6 @@
 [build]
   command = "npm run build"
-  publish = "public"
+  publish = "dist"
 
 [functions]
   directory = "netlify/functions"
@@ -20,3 +20,9 @@
   for = "/build-id.js"
   [headers.values]
     Cache-Control = "no-cache"
+
+# app scripts and styles are named after their contents (see scripts/bundle.mjs), so they never change: keep them
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

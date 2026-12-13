@@ -11,8 +11,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/style.css">
-<script>try{if(localStorage.getItem("ray-theme")==="dark"){document.documentElement.dataset.theme="dark";document.querySelector('meta[name="theme-color"]').content="#0f1a24"}}catch(e){}</script>
-<script src="/vendor/xlsx.full.min.js" defer></script>
+<script>try{if(localStorage.getItem("ray-theme")==="dark"){document.documentElement.dataset.theme="dark";document.querySelector('meta[name="theme-color"]').content="#0f1a24"}}catch(e){}
+// ask for the login and (when opening on Home) today's brief while the app itself loads
+var rayGet=function(u){return fetch(u,{credentials:"same-origin",headers:{"x-requested-with":"ray-erp"}}).catch(function(){return null})};
+window.RAY_ME=rayGet("/api/me");
+if(/^#?\/?$/.test(location.hash))window.RAY_BRIEF=rayGet("/api/brief?date=");</script>
 <script src="/build-id.js"></script>
 <script type="module" src="/js/app.js"></script>
 </head>

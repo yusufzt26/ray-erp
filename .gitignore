@@ -5,3 +5,4 @@ public/vendor/
 test-results/
 public/version.json
 public/build-id.js
+dist/

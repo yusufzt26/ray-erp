@@ -2,6 +2,7 @@
 // @netlify/database-dev) with the migrations applied, in-memory PDF storage,
 // static files from public/ and /api/* sent to the real function.
 //   node scripts/dev-server.mjs   ->  http://localhost:8888
+//   SITE=dist node scripts/dev-server.mjs   serves the built site (after npm run build) instead of public/
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
@@ -23,6 +24,7 @@ const { default: handler } = await import("../netlify/functions/api.mts");
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 const port = Number(process.env.PORT || 8888);
+const SITE = process.env.SITE || "public";
 createServer(async (req, res) => {
   const u = new URL(req.url, `http://localhost:${port}`);
   if (u.pathname.startsWith("/api/")) {
@@ -34,8 +36,8 @@ createServer(async (req, res) => {
     res.end(Buffer.from(await r.arrayBuffer()));
     return;
   }
-  const file = normalize(join("public", u.pathname === "/" ? "index.html" : u.pathname));
-  if (!file.startsWith("public")) { res.writeHead(403); return res.end(); }
+  const file = normalize(join(SITE, u.pathname === "/" ? "index.html" : u.pathname));
+  if (!file.startsWith(SITE)) { res.writeHead(403); return res.end(); }
   try {
     const data = await readFile(file);
     res.writeHead(200, { "content-type": TYPES[extname(file)] || "application/octet-stream" });

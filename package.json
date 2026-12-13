@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/copy-vendor.mjs && node scripts/stamp-version.mjs",
+    "build": "node scripts/copy-vendor.mjs && node scripts/stamp-version.mjs && node scripts/bundle.mjs",
     "test": "node --test tests/"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@netlify/database-dev": "^1.0.2",
+    "esbuild": "^0.28.2",
     "pg": "^8.13.0"
   }
 }
