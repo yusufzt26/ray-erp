@@ -905,7 +905,7 @@ ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light",
 await p.click("#theme-btn"); await p.waitForTimeout(400);
 ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", "button switches to night mode");
 ok((await p.evaluate(async () => (await (await fetch("/api/me")).json()).user.theme)) === "dark", "night mode saved for the user");
-await p.evaluate(() => localStorage.clear()); await p.reload(); await p.waitForSelector("#theme-btn"); await p.waitForTimeout(400);
+await p.evaluate(() => { localStorage.clear(); localStorage.setItem("ray-popup-forms", "off"); }); await p.reload(); await p.waitForSelector("#theme-btn"); await p.waitForTimeout(400);
 ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "dark", "night mode remembered on another device");
 await p.click("#theme-btn"); await p.waitForTimeout(400);
 ok((await p.evaluate(() => document.documentElement.dataset.theme)) === "light", "back to day mode");
